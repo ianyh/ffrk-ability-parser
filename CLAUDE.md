@@ -69,7 +69,7 @@ The CSV is read as UTF-8 (`SheetsImporter.parse_csv`), so Japanese text such as 
 
 | Env var | Sheet | Notes |
 |---|---|---|
-| `ACTION_ARGS_SHEET_URL` | Actions Args | Different spreadsheet ID; accessed via gviz CSV export (no gid needed, uses sheet name in URL) |
+| `ACTION_ARGS_SHEET_URL` | Actions Args | Different spreadsheet ID; plain CSV export of gid 422890549. Not the gviz export, which blanks `action_id` cells it can't read as numbers (85 of 244 rows on 2026-11-18) |
 
 Maps `action_id` → formula class name + named parameter list (e.g. `damageFactor`, `atkElement`, `saId`). The parser uses it to know what each arg in an ability's options means. Where a row is missing or blank, `ACTION_ARG_SUPPLEMENTS` in `ability_parser.js` fills the gaps (it never overrides the sheet).
 
