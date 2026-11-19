@@ -287,8 +287,8 @@ async function loadSheets() {
 // ─── Parsing helpers ─────────────────────────────────────────────────────────
 
 // Local supplement for action_ids whose rows exist in the community sheet but whose action_id
-// cell is dropped by the gviz CSV export (known gviz bug for late-sheet rows).
-// Values copied directly from the sheet.
+// cell the gviz CSV export dropped (ACTION_ARGS_SHEET_URL is now the plain CSV export, which
+// keeps them), and for arg names the sheet leaves blank. Values copied directly from the sheet.
 const ACTION_ARG_SUPPLEMENTS = {
   // 235 — CrystalShingiAction
   235: {
