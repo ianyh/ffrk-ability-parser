@@ -227,6 +227,13 @@ When the element depends on a condition, such as the character's attach element,
 ### Hybrid formula
 `Hybrid` in the Formula column means the attack deals two damage types (for example physical and magical). It does not mean "Type is NAT": a NAT ability can be Hybrid or not. The Type column is the ability's class (NAT for INBORN abilities). Formula comes from the attacks' sub-action types: PHYSICAL_ATTACK is Physical; BLACK_MAGIC, WHITE_MAGIC, SUMMON and NINJUTSU attacks are Magical; both kinds together, or an INBORN attack, is Hybrid. For example, Firion's "North Star: Rose Requiem" is NAT / Physical. Hybrid rows show both multipliers in the effects, such as "(8.00 or 26.50 each)", and `-` in the Multiplier column.
 
+### Hybrid attacks with an Infusion check (2026-11-23, a contributor's choice; not yet reviewed by the owner)
+Some hybrid attacks nest an Infusion check with the ATK/MAG check. Either the stat check is outside and each side picks its element from the user's Infusion, at the same multiplier (TPMAX: Gogo (VI), the Edge and Vincent (Dark/Poison) TPMAX, Star Strike and Destruction), or an Infusion check is outside and both sides hold the same stat check (TPMAX: Kurasame, Rude and Arc, Destruction: Arc). Either way there is one pair of multipliers, written once: "One group attack (10.00 or 34.60) capped at 199999 based on ATK and MAG". Before this, the parser read every nested check as a use count and wrote "10.00/10.00 or 34.60/34.60" or "10.00/34.60 or 10.00/34.60". On 2026-11-23, 9 rows in the batch did. The one sheet row in that form, TPMAX: Rude's, is likely pasted parser output; the other 8 sheet rows of these shapes write the pair once.
+
+A nested check whose values differ is unchanged. That covers a use count ("after 0/1+ uses") and Spirit Attack: Ultros, where the outer check is a weakness: the sheet writes it "(5.34 or 14.52) capped at 99999, 6.00 or 16.40 if exploiting Poison weakness".
+
+Whether to name the Infusion is left open; the parser doesn't. On 2026-11-23 the 8 sheet rows split: 3 Vincent rows say "based on ATK or MAG and EnPoison", 2 Arc rows "element based on Attach Water or Attach Holy", and Kurasame's and Edge's 3 leave it out. A question for the owner.
+
 ### Naming
 - **Realms (series):** the Soul Breaks sheet's Realm column values: `Core`, `I`–`XVI`, `FFT`, `Type-0`, `KH`, `Beyond`. Effects text uses the same names ("if the character's Realm is VII", "VII characters"). Both tools use `realmName()` in `app/javascript/ffrk/names.js`.
 - **Element label:** `NE`.
