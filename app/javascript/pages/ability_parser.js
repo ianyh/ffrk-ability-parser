@@ -1838,7 +1838,43 @@ function generateEffectsText(parsed) {
   const hpCosts = execHpCosts(exec.subActions);
   const hpStr   = hpCosts.length ? ` and damages the user for ${hpCosts.join(', ')}` : '';
 
-  if (nestedCondAtk) {
+  // A nested conditional whose second level doesn't change the attack: one ATK/MAG (or
+  // MAG/MND) pair, written once. Either the stat check is outside and each side's inner
+  // branches (an Infusion's element) hit alike, as in TPMAX: Gogo (VI), or an Infusion check
+  // is outside and both sides hold the same stat check, as in TPMAX: Kurasame. Null when
+  // the inner condition is a use count, or the values differ (docs/decisions.md "Hybrid
+  // attacks with an Infusion check").
+  function nestedStatPair(nested) {
+    const { ifBranchCondAtk: inIf, elseBranchCondAtk: inElse, outerConditionArg } = nested;
+    if (parseStateConditionLabel(inIf.conditionArg) || parseStateConditionLabel(inElse.conditionArg)) return null;
+    const near = (a, b) => a != null && b != null && Math.abs(a - b) < 0.001;
+    const alike = (a, b) => a && b && near(resolvePerHit(a, exec), resolvePerHit(b, exec))
+      && atkCap(a) === atkCap(b) && (a.props.hits ?? 1) === (b.props.hits ?? 1);
+    const branchAtks = ca => [ca.ifAtk, ...ca.elseIfAtks.map(e => e.atk), ca.elseAtk].filter(Boolean);
+    const oneAtk = ca => { const atks = branchAtks(ca); return atks.length && atks.every(a => alike(a, atks[0])) ? atks[0] : null; };
+    const outerStat = parseStatComparisonLabel(outerConditionArg);
+    if (outerStat) {
+      // Outer IF: the second stat is higher (MAG over ATK); outer ELSE: the first.
+      const lower = oneAtk(inElse), higher = oneAtk(inIf);
+      return lower && higher ? { lower, higher, statLabel: outerStat } : null;
+    }
+    const innerStat = parseStatComparisonLabel(inIf.conditionArg);
+    if (!innerStat || innerStat !== parseStatComparisonLabel(inElse.conditionArg)) return null;
+    if (!inIf.ifAtk || !inIf.elseAtk || inIf.elseIfAtks.length || inElse.elseIfAtks.length) return null;
+    if (!alike(inIf.ifAtk, inElse.ifAtk) || !alike(inIf.elseAtk, inElse.elseAtk)) return null;
+    return { lower: inIf.elseAtk, higher: inIf.ifAtk, statLabel: innerStat };
+  }
+  const statPair = nestedCondAtk ? nestedStatPair(nestedCondAtk) : null;
+
+  if (statPair) {
+    // "One group attack (10.00 or 34.60) capped at 199999 based on ATK and MAG"
+    const { lower, higher, statLabel } = statPair;
+    const hits = lower.props.hits ?? higher.props.hits ?? 1;
+    const [capLow, capHigh] = [atkCap(lower), atkCap(higher)];
+    const capStr = capLow !== capHigh ? ` capped at ${capLow}/${capHigh}` : (capLow !== 9999 ? ` capped at ${capLow}` : '');
+    segs.push(`${hitsWord(hits)} ${attackNoun(lower, hits)}${perHitText(hits, `${resolvePerHit(lower, exec).toFixed(2)} or ${resolvePerHit(higher, exec).toFixed(2)}`)}${capStr} based on ${statLabel}${hpStr}`);
+
+  } else if (nestedCondAtk) {
     // Nested conditional: outer stat comparison (atk<mnd) with inner use-count IF in both branches.
     // "N attacks (atkBase/atkBoost or mndBase/mndBoost each) capped at X/Y after L1/L2 uses based on A and B"
     const { ifBranchCondAtk, elseBranchCondAtk, outerConditionArg } = nestedCondAtk;
