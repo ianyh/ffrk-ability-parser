@@ -391,6 +391,13 @@ Many follow-ups of Awoken and Dual Awoken modes scale with the rank of the abili
 
 A chain whose ranks skip some would read "1-2/3+". None of the exports has one.
 
+### Grants that ramp with uses (2026-11-24, a contributor's choice; not yet reviewed by the owner)
+Some follow-ups grant more each time they're used. In the game data the same IF / ELSE IF … / ELSE chain checks a counter the follow-up raises itself after the check (`actorCondition: { generalValue: { <key>: { stateLevel: { greaterEqual: N } } } }`, then `Increase Status Level` on `<key>`), so level N is use N+1 and the ELSE is the first use. Ramza's Dおうえん (31543551, Dual Awoken Knight Mode I) checks levels 2 and 1, so it grants 60%, 80% and then 100% Critical. The parser wrote that chain as an IF/ELSE, "[100% Critical (15s)] or [60% Critical (15s)]", which dropped the middle step and didn't say what decides it. It now writes the rank form with uses: "Grants [60% Critical (15s)]/[80% Critical (15s)]/[100% Critical (15s)] to all allies after 1/2/3+ uses".
+- **"after 1/2/3+ uses".** The sheet counts uses from 1 in 6 rows ("after 1/2/3 uses") and from 0 in 2 ("after 0/1/2+ uses").
+- **Targets are kept**, unlike the rank form: the closest sheet rows (Machina's 31542473, "[60% Critical (15s)]/[80% Critical (15s)]/[100% Critical (15s)] to all allies after casting Dual Rush Blade 2/4/6+2n times") keep "to all allies".
+- **Steps in a row that grant the same status are one** ("[125/200% ATB (Synchro)] after 1/2+ uses"), and a counter step ([Increase Status Level]) isn't listed as a grant. A chain that has nothing else in a branch keeps the IF/ELSE wording.
+- **Effect:** 26 follow-ups in the toolkit export change, 23 of them not on the Other tab yet. Of the 3 that are, Irvine's Zenith follow-up (31543021) reads "[Deadly Strikes +10% 1]/[+15%]/[+20%] after 0/1/2+ uses" on the sheet, but the game data has four steps, starting at +5%. Immortal Abyss Mode's (31542584) says "after using 1/2/3/4/5+ Dark abilities", naming what triggers it, which the follow-up's own data doesn't give.
+
 Before this, heals were listed once per rank ("Restores HP (45), restores HP (35), …"). Grants showed only the top and bottom rank ("[HP Stock (3000)] or [HP Stock (500)]"), and so did attacks ("(0.24 or 0.76 each)"). Across `toolkit-combined/` that's 24 follow-ups. 18 now read as the sheet does, Eiko's 乙女の想い included. Not yet handled:
 
 - Trailing Combo, a fixed-damage attack ("deals 10000/20000/… damage").
