@@ -1305,10 +1305,37 @@ function generateEffectsText(parsed) {
   // Every such chain in a sub-action list, at any depth, as { start, end, tiers }: tiers
   // in ascending rank, each { rank, sas } with only the branch's own sub-actions (nested
   // blocks included). Chains without an ELSE or with a non-rank branch are skipped.
-  function rankChains(sas) {
+  const rankChains = sas => tierChains(sas, rankOf, 1);
+  // A follow-up that ramps with its own uses checks a counter it raises itself after the
+  // check: `actorCondition: { generalValue: { <key>: { stateLevel: { greaterEqual: N } } } }`,
+  // highest first, the ELSE being level 0 (the first use). Ramza's Dおうえん (31543551) grants
+  // 60%/80%/100% Critical this way (docs/decisions.md "Grants that ramp with uses").
+  const useCounterOf = cond => {
+    const m = /^\s*actorCondition\s*:\s*\{\s*generalValue\s*:\s*\{\s*(\w+)\s*:\s*\{\s*stateLevel\s*:\s*\{\s*greaterEqual\s*:\s*(\d+)\s*\}\s*,?\s*\}\s*,?\s*\}\s*,?\s*\}\s*$/.exec(cond ?? '');
+    return m ? { key: m[1], level: Number(m[2]) } : null;
+  };
+  // Such chains whose branches all check the same counter, which the sub-actions raise.
+  function useChains(sas) {
+    const raised = new Set(sas.filter(sa => sa.levelIncrease?.key).map(sa => sa.levelIncrease.key));
+    return tierChains(sas, cond => useCounterOf(cond)?.level ?? null, 0).filter(c => {
+      const keys = new Set(sas.slice(c.start, c.end).filter(sa => sa.controlTypeRaw === 1 || sa.controlTypeRaw === 2).map(sa => useCounterOf(sa.conditionArg)?.key));
+      return keys.size === 1 && raised.has([...keys][0]);
+    });
+  }
+  // "after 1/2/3+ uses": level N is checked on use N+1, as the counter rises after the check.
+  function usesLabel(tiers) {
+    const parts = tiers.map((t, k) => {
+      const from = t.rank + 1, next = tiers[k + 1]?.rank;
+      if (next == null) return `${from}+`;
+      return next > from ? `${from}-${next}` : `${from}`;
+    });
+    return `after ${parts.join('/')} uses`;
+  }
+  // Every IF / ELSE IF … / ELSE chain whose branches all pass tierOf (the ELSE is elseTier).
+  function tierChains(sas, tierOf, elseTier) {
     const chains = [];
     for (let i = 0; i < sas.length; i++) {
-      if ((sas[i].controlTypeRaw ?? 0) !== 1 || rankOf(sas[i].conditionArg) == null) continue;
+      if ((sas[i].controlTypeRaw ?? 0) !== 1 || tierOf(sas[i].conditionArg) == null) continue;
       let depth = 0, end = -1;
       const heads = [];
       for (let j = i; j < sas.length; j++) {
@@ -1319,11 +1346,11 @@ function generateEffectsText(parsed) {
       }
       if (end < 0) continue;
       const branches = heads.map((h, k) => ({ head: sas[h], sas: sas.slice(h + 1, heads[k + 1] ?? end) }));
-      const ranks = branches.map(b => (b.head.controlTypeRaw === 3 ? null : rankOf(b.head.conditionArg)));
+      const ranks = branches.map(b => (b.head.controlTypeRaw === 3 ? null : tierOf(b.head.conditionArg)));
       const last = branches[branches.length - 1];
       if (last.head.controlTypeRaw !== 3 || ranks.slice(0, -1).some(r => r == null)) continue;
-      ranks[ranks.length - 1] = 1;
-      if (Math.min(...ranks.slice(0, -1)) <= 1) continue;
+      ranks[ranks.length - 1] = elseTier;
+      if (Math.min(...ranks.slice(0, -1)) <= elseTier) continue;
       chains.push({ start: i, end, tiers: branches.map((b, k) => ({ rank: ranks[k], sas: b.sas })).sort((a, b) => a.rank - b.rank) });
       i = end;
     }
@@ -2169,11 +2196,18 @@ function generateEffectsText(parsed) {
     // (500/1000/1500/2000/3000)] at rank 1/2/3/4/5 of the triggering ability". What every
     // rank grants is listed as usual. The sheet leaves out "to all allies" on these (5 rows
     // vs 1; docs/decisions.md "Rank of the triggering ability").
+    // Grants that ramp with the follow-up's own uses read the same way, with their target:
+    // "Grants [60% Critical (15s)]/[80% Critical (15s)]/[100% Critical (15s)] to all allies
+    // after 1/2/3+ uses".
+    // A branch's [Increase Status Level] only moves a counter: it isn't a grant to list, and a
+    // branch with nothing else leaves the chain to the IF/ELSE wording.
+    const isCounterStep = s => /^(Increase|Decrease) Status Level$/.test(statusName(s));
     let rankClause = null;
-    if (condStat && rankOf(condStat.conditionArg) != null) {
-      const chain = rankChains(exec.subActions).find(c => exec.subActions[c.start].conditionArg === condStat.conditionArg);
+    const byUses = condStat && rankOf(condStat.conditionArg) == null && useCounterOf(condStat.conditionArg) != null;
+    if (condStat && (rankOf(condStat.conditionArg) != null || byUses)) {
+      const chain = (byUses ? useChains : rankChains)(exec.subActions).find(c => exec.subActions[c.start].conditionArg === condStat.conditionArg);
       const grants = chain?.tiers.map(t => t.sas.filter(sa => (sa.controlTypeRaw ?? 0) === 0 && sa.statuses.length && !sa.levelIncrease?.status)
-        .flatMap(sa => sa.statuses.filter(s => !isLevelTracker(s)).map(s => ({ s, target: resolvedTarget(sa, exec.subActions) }))));
+        .flatMap(sa => sa.statuses.filter(s => !isLevelTracker(s) && !isCounterStep(s)).map(s => ({ s, target: resolvedTarget(sa, exec.subActions) }))));
       if (grants?.every(g => g.length)) {
         const key = g => `${g.s.id}|${targetLabel(g.target)}`;
         const everyRank = grants[0].filter(g => grants.every(gs => gs.some(x => key(x) === key(g))));
@@ -2181,7 +2215,10 @@ function generateEffectsText(parsed) {
         const targets = new Set(differ.flat().map(g => targetLabel(g.target)));
         if (differ.every(d => d.length === 1) && targets.size === 1) {
           const t = [...targets][0];
-          rankClause = `${rankNames(differ.map(d => statusName(d[0].s)))}${t === ' to all allies' ? '' : t} ${rankLabel(chain.tiers)}`;
+          // Steps in a row that grant the same status are one: "[125/200% ATB] after 1/2+ uses".
+          const steps = chain.tiers.map((tier, k) => ({ rank: tier.rank, d: differ[k][0] })).filter((x, k, all) => k === 0 || x.d.s.id !== all[k - 1].d.s.id);
+          rankClause = byUses ? `${rankNames(steps.map(x => statusName(x.d.s)))}${t} ${usesLabel(steps)}`
+            : `${rankNames(differ.map(d => statusName(d[0].s)))}${t === ' to all allies' ? '' : t} ${rankLabel(chain.tiers)}`;
           for (const { s, target } of everyRank) {
             const tLabel = targetLabel(target);
             if (!byTarget.has(tLabel)) byTarget.set(tLabel, []);
@@ -2201,7 +2238,8 @@ function generateEffectsText(parsed) {
     for (const [tLabel, statuses] of byTarget) {
       if (statuses.length > 0) clauses.push(joinWithAnd(statuses.map(s => `[${statusName(s)}]`)) + tLabel);
     }
-    if (rankClause) clauses.unshift(rankClause);
+    // A rank clause comes first; one by uses stays where the IF block's clause goes.
+    if (rankClause) byUses ? clauses.push(rankClause) : clauses.unshift(rankClause);
     if (condStat) {
       const statLabel      = parseStatComparisonLabel(condStat.conditionArg)
                              ?? parseEnElementLabel(condStat.conditionArg)?.label;
