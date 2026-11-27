@@ -1314,6 +1314,15 @@ function generateEffectsText(parsed) {
     const m = /^\s*actorCondition\s*:\s*\{\s*generalValue\s*:\s*\{\s*(\w+)\s*:\s*\{\s*stateLevel\s*:\s*\{\s*greaterEqual\s*:\s*(\d+)\s*\}\s*,?\s*\}\s*,?\s*\}\s*,?\s*\}\s*$/.exec(cond ?? '');
     return m ? { key: m[1], level: Number(m[2]) } : null;
   };
+  // A follow-up that alternates between two grants checks the parity of a counter it raises
+  // itself after the check: `stateLevel: { remainder: [2, r] }`. The counter starts at 0, so
+  // the first use takes the IF branch when r is 0 and the ELSE branch when r is 1. Mog's
+  // Dモグサルサ (31543782) does this (docs/decisions.md "Grants that alternate with uses").
+  const alternationOf = (cond, sas) => {
+    const m = /^\s*actorCondition\s*:\s*\{\s*generalValue\s*:\s*\{\s*(\w+)\s*:\s*\{\s*stateLevel\s*:\s*\{\s*remainder\s*:\s*\[\s*2\s*,\s*([01])\s*\]\s*\}\s*,?\s*\}\s*,?\s*\}\s*,?\s*\}\s*$/.exec(cond ?? '');
+    if (!m || !sas.some(sa => sa.levelIncrease?.key === m[1])) return null;
+    return { ifFirst: m[2] === '0' };
+  };
   // Such chains whose branches all check the same counter, which the sub-actions raise.
   function useChains(sas) {
     const raised = new Set(sas.filter(sa => sa.levelIncrease?.key).map(sa => sa.levelIncrease.key));
@@ -2252,7 +2261,21 @@ function generateEffectsText(parsed) {
       } else if (condStat.hasElse) {
         const tLabel  = targetLabel(condStat.ifTarget) || targetLabel(condStat.elseTarget);
         const elseStr = condStat.elseStatuses.filter(s => !isLevelTracker(s)).map(s => `[${statusName(s)}]`).join(', ');
-        if (elemBuffLabel) {
+        // Only when the branches grant different things: a status in both ("[HP Stock (2000)]",
+        // then also [Quick Cast 1] on every other use) or a branch that only moves a counter
+        // is another pattern.
+        const grantIds = ss => ss.filter(s => !isLevelTracker(s) && !isCounterStep(s)).map(s => s.id);
+        const ifIds = grantIds(condStat.ifStatuses), elseIds = grantIds(condStat.elseStatuses);
+        const alternation = ifIds.length && elseIds.length && !ifIds.some(id => elseIds.includes(id))
+          && targetLabel(condStat.ifTarget) === targetLabel(condStat.elseTarget)
+          && alternationOf(condStat.conditionArg, exec.subActions);
+        if (alternation) {
+          // "grants [A] and [B] to the user on alternating uses, starting with [A]"; on enemies
+          // they're caused, as the sheet's Toxic Break and Roaring Faris rows have them.
+          const [first, second] = alternation.ifFirst ? [ifStr, elseStr] : [elseStr, ifStr];
+          const onEnemies = tLabel.includes('enem');
+          clauses.push(`${onEnemies ? CAUSES : ''}${first} and ${second}${onEnemies ? tLabel.replace(' to ', ' on ') : tLabel} on alternating uses, starting with ${first}`);
+        } else if (elemBuffLabel) {
           // "grants [X] to all allies if 30%+ Lightning Elemental Buff, grants [Y] to all allies if not"
           const parts = [];
           if (ifStr)   parts.push(`${ifStr}${tLabel} if ${elemBuffLabel.label}`);
