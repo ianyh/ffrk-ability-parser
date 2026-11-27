@@ -233,6 +233,10 @@ These are multi-effect modes, which need per-family composition rules.
 - Bartz's 55033 is named "Chain Force Mode: Bartz (V)"; the other 21 realm modes leave the realm out.
 
 **Jill's Eikon Awakening (2026-12-01):** status 55706 (`EIKON_AWAKENING_JILL`, Status row 6015) is named "Eikon Awakening" with blank Effects. The other three XVI statuses of its kind are named "Semi-Prime Mode: <character>" (Clive 55147, Joshua 55944, Cidolfus 56152), and their soul breaks' rows say [Semi-Prime Mode: Clive] etc. Jill's rows say [Eikon Awakening] (ZSB 23590004 and Glint++ 23590008). For the owner: rename it "Semi-Prime Mode: Jill" (and those two Soul Breaks rows), and fill in its Effects with the decoder's "DEF, MAG and RES +50%, increases damage dealt by 30% when exploiting elemental weaknesses, instant cast speed", Default Duration "8 seconds" (decisions.md, "Semi-Prime Mode"). The tools keep the tab's name until then.
+**Grants that alternate with uses (open question, 2026-11-26):** follow-ups that swap between two grants on each use now read "Causes [A] and [B] on enemies on alternating uses, starting with [A]" (decisions.md, "Grants that alternate with uses"). For the owner:
+- whether that wording is right. The Other tab's 2 such rows word it differently ("every 1+2n/2+2n casts", "every 2n+1 uses … every 2n uses");
+- Roaring Faris (31544657): the game data causes [DEF -50% (15s)] on the first use, but the row puts [ATK and DEF -50% (15s)] on "2n+1" uses;
+- Mog's Dモグサルサ (31543782): the row says "[DEF and RES -50% (8s)] or [ATK and MAG -50% (8s)]", but the first use causes ATK and MAG -50%.
 
 **Tactical mode-row summary (settled by the owner's style decision):** some Tactical mode rows hold a hand-written summary ("Tactical Awoken Mode & +500 ATK to user Tactical Awoken Mode: Dark Ability Boost, …"). The owner prefers the broken-out style (statuses named on the soul break row, each described in its own Status-tab row), which is what the parser produces; the parser's "Not on the Status tab" section supplies the status rows.
 
