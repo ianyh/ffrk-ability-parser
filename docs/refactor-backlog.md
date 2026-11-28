@@ -238,6 +238,11 @@ These are multi-effect modes, which need per-family composition rules.
 - Roaring Faris (31544657): the game data causes [DEF -50% (15s)] on the first use, but the row puts [ATK and DEF -50% (15s)] on "2n+1" uses;
 - Mog's Dモグサルサ (31543782): the row says "[DEF and RES -50% (8s)] or [ATK and MAG -50% (8s)]", but the first use causes ATK and MAG -50%.
 
+**Follow-ups picked by the triggering ability's element (open question, 2026-11-27):** a mode that casts a different follow-up for each element, all the same apart from that element, now gets one Other-tab row under the first ID with every element listed, as Chirpy Pilot Mode's Debilitating Shot (31540833) has it (decisions.md, "Follow-ups picked by the triggering ability's element"). For the owner:
+- whether one row is the form to use. The sheet has 1 combined family (Chirpy Pilot Mode) and 1 split one (Sisterly Spirit Mode's "Scourge Splash (Water)" and "(Poison)"); 8 more families have no rows yet;
+- the wording: the parser writes "grants Imperil X 10% (5s), where X is the element of the triggering ability"; the sheet's row has "causes Imperil X 10% (5s) where the imperil element matches that of the elemental damage dealt by the triggering ability". The row also says "100% hit rate", which the parser doesn't write at all, though 333 Other rows say it (a separate gap).
+
+
 **Tactical mode-row summary (settled by the owner's style decision):** some Tactical mode rows hold a hand-written summary ("Tactical Awoken Mode & +500 ATK to user Tactical Awoken Mode: Dark Ability Boost, …"). The owner prefers the broken-out style (statuses named on the soul break row, each described in its own Status-tab row), which is what the parser produces; the parser's "Not on the Status tab" section supplies the status rows.
 
 **Hero Boost (done):** Master Mode Star Strikes now end with "increases Hero Boost level by 1", from the sub-action's `increaseLevel` on the `masterBuddyModeEnhance` level. Other level keys are left out until the sheet shows how it words them (`LEVEL_KEY_NAMES` in `ability_parser.js`).
