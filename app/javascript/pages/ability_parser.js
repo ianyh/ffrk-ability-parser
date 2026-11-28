@@ -423,6 +423,63 @@ function elementChaseGroups() {
   return elementChaseCache.get(DB.game);
 }
 
+// The Other tab's IDs, built once per sheet load.
+const otherIdsCache = new WeakMap();
+function otherIds() {
+  if (!otherIdsCache.has(DB.otherMap)) otherIdsCache.set(DB.otherMap, new Set(DB.otherMap.map(r => String(r['ID']))));
+  return otherIdsCache.get(DB.otherMap);
+}
+
+// IDs of the follow-ups a status's game config casts.
+function castsOfStatus(statusId) {
+  const ids = new Set();
+  for (const e of DB.game?.statusParams?.[statusId]?.effects ?? []) {
+    for (const id of [e.chaseAbilityId, e.abilityId, ...(e.chaseAbilityParams ?? []).map(c => c.chaseAbilityId)]) if (id) ids.add(String(id));
+  }
+  return ids;
+}
+
+// A status's Effects name a follow-up with a verb: "casts Spirit Attack: Aerith",
+// "triggers [Destruction: Dorgann]", "chases … with Salary", "uses Spirit Attack: …".
+// ("Quick Cast 1" and "cast speed" don't count: the next word must be a name, which may be
+// the Japanese one a proposed row has, or the <ability missing from Other Tab> placeholder.)
+const NAMES_A_FOLLOW_UP = /\bchas(?:es|e)\b|\b(?:[Cc]asts?|[Tt]riggers?|[Uu]ses)\s+(?=[^\sa-z0-9])/;
+
+// A follow-up the Status tab describes in its casting status's Effects instead of naming it,
+// so it gets no Other-tab row (docs/decisions.md "Follow-ups described in their status").
+// Returns the casting statuses' names, or null. Only for a follow-up the Other tab doesn't
+// have, that doesn't attack, and whose every casting status is on the Status tab and names
+// no other follow-up than the ones it already has rows for; and not when most of the
+// family's follow-ups have rows (Linked Burst Mode: X → "Link Burst: X").
+function inlinedFollowUp(parsed) {
+  if (lookupOtherAbility(parsed.abilityId) || attackSubActions(parsed).length) return null;
+  const casters = statusCasters()[parseInt(parsed.abilityId)] ?? [];
+  if (!casters.length) return null;
+  const names = [];
+  for (const statusId of casters) {
+    const row = DB.statusMap[statusId];
+    if (!row?.commonName || !row.effects) return null;
+    let effects = row.effects;
+    for (const other of castsOfStatus(statusId)) {
+      const name = other !== String(parsed.abilityId) && lookupOtherAbility(other)?.['Name'];
+      if (name) effects = effects.split(name).join('');
+    }
+    effects = effects.replace(/casts the last ability used by [^,]*/gi, ''); // mimic modes
+    if (NAMES_A_FOLLOW_UP.test(effects)) return null;
+    const family = row.commonName.includes(':') ? `${row.commonName.split(':')[0]}:` : null;
+    if (family) {
+      let withRow = 0, without = 0;
+      for (const [id, s] of Object.entries(DB.statusMap)) {
+        if (id === String(statusId) || !s.commonName?.startsWith(family)) continue;
+        for (const f of castsOfStatus(id)) (otherIds().has(f) ? withRow++ : without++);
+      }
+      if (withRow > without) return null;
+    }
+    names.push(row.commonName);
+  }
+  return names;
+}
+
 // One Other-tab row for a family of element-picked follow-ups that are the same apart from
 // their element, as the sheet's Debilitating Shot row (31540833) covers Chirpy Pilot Mode's
 // nine (docs/decisions.md "Follow-ups picked by the triggering ability's element").
@@ -3299,8 +3356,11 @@ function renderAbility(parsed, depth, ctx) {
 
   // Other tab column preview — for follow-up (chase) abilities
   if (DB.chaseAbilityIdToKey[parseInt(parsed.abilityId)]) {
-    const family = elementChaseFamily(parsed.abilityId, ctx);
-    if (family && String(parsed.abilityId) !== family.lead) {
+    const inlinedIn = inlinedFollowUp(parsed);
+    const family = inlinedIn ? null : elementChaseFamily(parsed.abilityId, ctx);
+    if (inlinedIn) {
+      html += `<div class="sb-meta">Other tab: no row; the Status tab describes it in ${inlinedIn.map(n => `[${escHtml(n)}]`).join(', ')}.</div>`;
+    } else if (family && String(parsed.abilityId) !== family.lead) {
       const leadRow = lookupOtherAbility(family.lead);
       html += `<div class="sb-meta">Other tab: one row for all ${family.ids.length} elements, under ${family.lead}${leadRow?.['Name'] ? ` (${escHtml(leadRow['Name'])})` : ''}; this one has no row of its own.</div>`;
     } else {
