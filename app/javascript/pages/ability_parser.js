@@ -387,12 +387,76 @@ function statusCasters() {
     const map = {};
     for (const [statusId, params] of Object.entries(DB.game.statusParams)) {
       for (const e of params?.effects ?? []) {
-        for (const id of new Set([e.chaseAbilityId, e.abilityId].filter(Boolean))) (map[id] ??= new Set()).add(statusId);
+        const cast = [e.chaseAbilityId, e.abilityId, ...(e.chaseAbilityParams ?? []).map(c => c.chaseAbilityId)];
+        for (const id of new Set(cast.filter(Boolean))) (map[id] ??= new Set()).add(statusId);
       }
     }
     statusCastersCache.set(DB.game, Object.fromEntries(Object.entries(map).map(([id, ids]) => [id, [...ids]])));
   }
   return statusCastersCache.get(DB.game);
+}
+
+// Follow-ups a status picks by the element of the triggering ability (chase type
+// DETECTED_ELEMENT_ID, one ability per element): { ability ID: { ids, elementOf } }, with
+// ids in the game's order. Statuses that cast one ability for every element (Link Assist)
+// aren't families.
+const elementChaseCache = new WeakMap();
+function elementChaseGroups() {
+  if (!DB.game?.statusParams) return {};
+  if (!elementChaseCache.has(DB.game)) {
+    const detected = DB.game.conf?.STATUS_AILMENTS_PARAM_SUB_EFFECT_TYPE?.CHASE?.DETECTED_ELEMENT_ID;
+    const elementKey = Object.fromEntries(Object.entries(DB.game.conf?.ELEMENT_TYPE ?? {}).map(([k, v]) => [v, k]));
+    const map = {};
+    for (const params of Object.values(DB.game.statusParams)) {
+      for (const e of params?.effects ?? []) {
+        if (detected === undefined || e.chaseType !== detected || !e.chaseAbilityParams?.length) continue;
+        const ids = e.chaseAbilityParams.map(c => String(c.chaseAbilityId));
+        if (ids.length < 2 || new Set(ids).size !== ids.length) continue;
+        const elementOf = {};
+        e.chaseAbilityParams.forEach(c => { elementOf[c.chaseAbilityId] = PRISMATIC_ELEMENTS.find(n => n.toUpperCase() === elementKey[c.elementId]); });
+        if (Object.values(elementOf).some(n => !n)) continue;
+        for (const id of ids) map[id] ??= { ids, elementOf };
+      }
+    }
+    elementChaseCache.set(DB.game, map);
+  }
+  return elementChaseCache.get(DB.game);
+}
+
+// One Other-tab row for a family of element-picked follow-ups that are the same apart from
+// their element, as the sheet's Debilitating Shot row (31540833) covers Chirpy Pilot Mode's
+// nine (docs/decisions.md "Follow-ups picked by the triggering ability's element").
+// Returns { lead, ids, element, effects } or null: when a member is missing from the paste,
+// when they differ in more than the element, or when the Other tab already lists a member
+// other than the first (the sheet keeps that family's rows apart).
+function elementChaseFamily(abilityId, ctx) {
+  const group = elementChaseGroups()[String(abilityId)];
+  if (!group) return null;
+  ctx.elementFamilies ??= new Map();
+  if (ctx.elementFamilies.has(group)) return ctx.elementFamilies.get(group);
+  const family = (() => {
+    if (group.ids.slice(1).some(id => lookupOtherAbility(id))) return null;
+    const members = [];
+    for (const id of group.ids) {
+      const raw = ctx.allAbilities?.find(a => String(a.ability_id) === id);
+      const parsed = raw && parseAbility(raw, ctx.allAbilities, new Set());
+      if (!parsed) return null;
+      const el = new RegExp(`\\b${group.elementOf[id]}\\b`, 'g');
+      const cols = combatColumns(parsed);
+      const text = generateEffectsText(parsed);
+      if (/\bX\b/.test(text)) return null;
+      const plain = { ...cols, element: undefined };
+      members.push({ id, text: text.replace(el, 'X'), same: JSON.stringify([parsed.name, plain]).replace(el, 'X'), elements: cols.element });
+    }
+    if (members.some(m => m.text !== members[0].text || m.same !== members[0].same)) return null;
+    const named = new Set(members.flatMap(m => m.elements.split(', ')).filter(Boolean));
+    const element = [...PRISMATIC_ELEMENTS, 'NE'].filter(n => named.has(n)).join(', ');
+    let effects = members[0].text;
+    if (/\bX\b/.test(effects)) effects = `${effects.replace(/\[([^\]]*\bX\b[^\]]*)\]/g, '$1')}, where X is the element of the triggering ability`;
+    return { lead: group.ids[0], ids: group.ids, element, effects };
+  })();
+  ctx.elementFamilies.set(group, family);
+  return family;
 }
 
 // Other-tab name for a Tactical Awoken Mode's TP MAX follow-up: "TPMAX: <Character>"
@@ -3013,7 +3077,9 @@ function renderSynchroSheetPreview(parsed, parent, genEffects) {
 }
 
 // ─── Follow-Up Ability: Other tab column preview ─────────────────────────────
-function renderFollowUpSheetPreview(parsed, genEffects, source = '') {
+// family: the element-picked follow-ups this row covers (elementChaseFamily), whose
+// elements it lists.
+function renderFollowUpSheetPreview(parsed, genEffects, source = '', family = null) {
 
   const id = parsed.abilityId;
   const otherRow = lookupOtherAbility(id);
@@ -3027,7 +3093,7 @@ function renderFollowUpSheetPreview(parsed, genEffects, source = '') {
     'Target':      { val: target             },
     'Formula':     { val: formula            },
     'Multiplier':  { val: multiplier         },
-    'Element':     { val: element            },
+    'Element':     { val: family?.element ?? element },
     'Time':        { val: '0.01'             },
     'Effects':     { val: genEffects         },
     'Counter':     { val: counter            },
@@ -3233,7 +3299,13 @@ function renderAbility(parsed, depth, ctx) {
 
   // Other tab column preview — for follow-up (chase) abilities
   if (DB.chaseAbilityIdToKey[parseInt(parsed.abilityId)]) {
-    html += renderFollowUpSheetPreview(parsed, genText);
+    const family = elementChaseFamily(parsed.abilityId, ctx);
+    if (family && String(parsed.abilityId) !== family.lead) {
+      const leadRow = lookupOtherAbility(family.lead);
+      html += `<div class="sb-meta">Other tab: one row for all ${family.ids.length} elements, under ${family.lead}${leadRow?.['Name'] ? ` (${escHtml(leadRow['Name'])})` : ''}; this one has no row of its own.</div>`;
+    } else {
+      html += renderFollowUpSheetPreview(parsed, family ? family.effects : genText, '', family);
+    }
   }
 
   // Other tab column preview — for TAM tpMaxAbilityId / weaponSkillAbilityId
@@ -3685,7 +3757,7 @@ function processBattleJson(jsonText) {
       ...(actor.abilities    ?? []),
     ];
     const renderedIds = new Set();
-    const ctx = { actorName, actorRealm, relations: newRelations() };
+    const ctx = { actorName, actorRealm, relations: newRelations(), allAbilities };
     if (allActorAbilities.length > 0) {
       html += `<h3>Abilities (${allActorAbilities.length})</h3>`;
       for (const ability of allActorAbilities) {
