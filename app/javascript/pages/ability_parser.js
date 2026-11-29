@@ -451,12 +451,24 @@ const NAMES_A_FOLLOW_UP = /\bchas(?:es|e)\b|\b(?:[Cc]asts?|[Tt]riggers?|[Uu]ses)
 // have, that doesn't attack, and whose every casting status is on the Status tab and names
 // no other follow-up than the ones it already has rows for; and not when most of the
 // family's follow-ups have rows (Linked Burst Mode: X → "Link Burst: X").
+// A casting status with no Status row yet doesn't count against it when the decoder will
+// describe the grant in that row (one tied to [Tactical Awoken Mode], or a Crystal Force
+// chase: decisions.md "Follow-ups that only grant statuses"), as with 31546558, whose third
+// caster 56802 had no row on 2026-11-29.
+function writtenWithGrants(statusId) {
+  const params = DB.game?.statusParams?.[statusId];
+  if (!params) return false;
+  return (params.durations ?? []).some(d => d.saId != null && DB.statusAilments[d.saId] === 'TACTICAL_AWAKE_MODE')
+    || /^CHASE_MODE_FOR_CRYSTAL_(BUDDY_MODE|FORCE)_/.test(DB.statusAilments[statusId] ?? '');
+}
+
 function inlinedFollowUp(parsed) {
   if (lookupOtherAbility(parsed.abilityId) || attackSubActions(parsed).length) return null;
   const casters = statusCasters()[parseInt(parsed.abilityId)] ?? [];
   if (!casters.length) return null;
   const names = [];
   for (const statusId of casters) {
+    if (!DB.statusMap[statusId]?.commonName && writtenWithGrants(statusId)) continue;
     const row = DB.statusMap[statusId];
     if (!row?.commonName || !row.effects) return null;
     let effects = row.effects;
@@ -477,7 +489,7 @@ function inlinedFollowUp(parsed) {
     }
     names.push(row.commonName);
   }
-  return names;
+  return names.length ? names : null;
 }
 
 // One Other-tab row for a family of element-picked follow-ups that are the same apart from
