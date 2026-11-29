@@ -1638,6 +1638,15 @@ function generateEffectsText(parsed) {
     return { label: `${pctStr}${elemName} Elemental Buff` };
   }
 
+  // A weapon skill's check of its own critical chance, made when it's queued
+  // (ACTOR_CONDITION_WHEN_REGISTER_ABILITY with abilityCondition.criticalRate): Kain's, Yda's
+  // and Rikku's. Returns 'the user has 100% critical rate' or null, as the sheet's Flowing
+  // Slash+ row words it (docs/decisions.md "Weapon skill Gold conditions").
+  function parseCriticalRateLabel(condArgStr) {
+    const m = /criticalRate\s*:\s*\{\s*numberCondition\s*:\s*\{\s*greaterEqual\s*:\s*(\d+)\s*\}\s*,?\s*\}/.exec(condArgStr ?? '');
+    return m ? `the user has ${m[1]}% critical rate` : null;
+  }
+
   // Parse stateLevel.equal condition → number of uses before trigger.
   // stateLevel.equal: N means the counter == N when the check fires; since the counter
   // increments AFTER the check, the condition is true on use (N+1).
@@ -2386,7 +2395,8 @@ function generateEffectsText(parsed) {
       const statLabel      = parseStatComparisonLabel(condStat.conditionArg)
                              ?? parseEnElementLabel(condStat.conditionArg)?.label;
       const elemBuffLabel  = parseElementAtkAttributeLvLabel(condStat.conditionArg);
-      const ifStr      = condStat.ifStatuses.filter(s => !isLevelTracker(s)).map(s => `[${statusName(s)}]`).join(', ');
+      const critLabel      = parseCriticalRateLabel(condStat.conditionArg);
+      const ifStr     = condStat.ifStatuses.filter(s => !isLevelTracker(s)).map(s => `[${statusName(s)}]`).join(', ');
       if (partyClause?.verb === 'Causes') {
         causes.push(partyClause.text);
       } else if (partyClause) {
@@ -2413,6 +2423,14 @@ function generateEffectsText(parsed) {
           const parts = [];
           if (ifStr)   parts.push(`${ifStr}${tLabel} if ${elemBuffLabel.label}`);
           if (elseStr) parts.push(`${elseStr}${tLabel} if not`);
+          if (parts.length) clauses.push(parts.join(', grants '));
+        } else if (critLabel) {
+          // Gold first, each branch with its own target: "grants [X] to the user if the user
+          // has 100% critical rate, grants [Y] to all allies if not" (Rikku's Blue goes to all allies).
+          const ifT = targetLabel(condStat.ifTarget) || tLabel, elseT = targetLabel(condStat.elseTarget) || tLabel;
+          const parts = [];
+          if (ifStr)   parts.push(`${ifStr}${ifT} if ${critLabel}`);
+          if (elseStr) parts.push(`${elseStr}${elseT} if not`);
           if (parts.length) clauses.push(parts.join(', grants '));
         } else {
           // Two-sided: "grants [Y] or [X] to the user". On a stat comparison the ELSE branch
