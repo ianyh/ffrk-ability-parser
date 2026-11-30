@@ -1101,6 +1101,9 @@ function parseAbility(ability, allAbilities, parsedSet) {
                 sub.synchroConditions.push({ slot: Number(slotKey), conditions });
               }
             }
+            // Sets a counter back: `option: { key: treasureRush, stateLevel: 0 }` (Treasure Rush
+            // starts its cycle again after its top tier).
+            if (v?.key && v.stateLevel != null && v.increaseLevel == null) sub.levelSet = { key: String(v.key).trim(), level: Number(v.stateLevel) };
             if (v?.increaseLevel != null) {
               sub.isStateLevelIncrement = true;
               sub.levelIncrease = { key: v.key, by: Number(v.increaseLevel) };
@@ -1523,6 +1526,78 @@ function generateEffectsText(parsed) {
   // Known controlTypeRaw values: 1=IF, 2=ELSE_IF, 3=ELSE, 4=ENDIF.
   // Tracks nesting depth to find top-level IF blocks that contain attacks.
   // Returns the first such block (skipping blocks with no attack sub-actions, e.g. isNormalRegistered guards).
+  // An IF / ELSE IF … / ELSE whose branches make the same attack with different hit counts or
+  // caps: "5/15 single attacks (0.60 each) every 1+2n/2+2n uses", as the sheet writes them
+  // (docs/decisions.md "Hit counts that change with a condition"). The counts go in the order
+  // the label reads. Null when the branches differ in anything else, or the condition has no
+  // known wording.
+  function hitCountTiers(condAtk, sas, exec) {
+    const { ifAtk, elseIfAtks = [], elseAtk, conditionArg } = condAtk;
+    const atks = [ifAtk, ...elseIfAtks.map(e => e.atk), elseAtk];
+    if (!elseAtk || atks.some(a => !a)) return null;
+    const perHit = atks.map(a => resolvePerHit(a, exec));
+    const hitsOf = a => a.props.hits ?? 1;
+    if (perHit.some(f => f == null || Math.abs(f - perHit[0]) > 0.001)) return null;
+    if (new Set(atks.map(a => JSON.stringify([...a.elements].sort()))).size > 1 || new Set(atks.map(a => attackNoun(a, 2))).size > 1) return null;
+    if (new Set(atks.map(hitsOf)).size === 1 && new Set(atks.map(atkCap)).size === 1) return null;
+    // Branches that grant different statuses aren't only an attack that changes: left to the
+    // general wording, so no status is dropped.
+    const start = sas.findIndex(sa => (sa.controlTypeRaw ?? 0) === 1 && sa.conditionArg === conditionArg);
+    const block = start < 0 ? null : tierChains(sas.slice(start), () => 0, -1)[0];
+    if (!block || new Set(block.tiers.map(t => JSON.stringify(t.sas.filter(sa => !sa.levelIncrease && !sa.levelSet).flatMap(sa => sa.statuses.filter(x => !isLevelTracker(x)).map(x => x.id ?? x)).sort()))).size > 1) return null;
+    const result = (ordered, label) => ({ hits: ordered.map(hitsOf), caps: ordered.map(atkCap), atk: elseAtk, perHit: perHit[0], label });
+    const two = !elseIfAtks.length;
+    // Alternating uses: the counter starts at 0 and rises after the check.
+    const alt = two ? alternationOf(conditionArg, sas) : null;
+    if (alt) {
+      // From an odd start (set by the soul break), the first use takes the other branch.
+      const key = /generalValue\s*:\s*\{\s*(\w+)/.exec(conditionArg)?.[1];
+      const ifFirst = alt.ifFirst !== Boolean((DB.counterStarts?.get(key) ?? 0) % 2);
+      return result(ifFirst ? [ifAtk, elseAtk] : [elseAtk, ifAtk], 'every 1+2n/2+2n uses');
+    }
+    // Uses of the follow-up itself: "after 1/2/3+ uses".
+    const chain = useChains(sas).find(c => sas[c.start].conditionArg === conditionArg);
+    if (chain) {
+      // A chain whose top tier sets the counter back to 0 cycles: "after 1+3n/2+3n/3+3n uses".
+      const key = useCounterOf(sas[chain.start].conditionArg)?.key;
+      const top = chain.tiers[chain.tiers.length - 1];
+      const n = chain.tiers.length;
+      const cycles = top.rank === n - 1 && chain.tiers.every((t, k) => t.rank === k)
+        && top.sas.some(sa => sa.levelSet?.key === key && sa.levelSet.level === 0);
+      // Level N is checked on use N+1 when the counter starts at 0 and rises after the check.
+      // It may start higher (Rain's starts at 1) or rise before the check (Cloud (Dark)'s
+      // Roaring chase), which moves every tier earlier. A tier already passed on the first use
+      // is never reached (Cloud (Dark)'s first chase has the middle cap): only the highest
+      // tier reached on each use is kept.
+      const raisedBefore = sas.findIndex(sa => sa.levelIncrease?.key === key) < chain.start;
+      const shift = (DB.counterStarts?.get(key) ?? 0) + (raisedBefore ? 1 : 0);
+      const byUse = new Map();
+      for (const t of chain.tiers) byUse.set(Math.max(t.rank - shift, 0), t);
+      const tiers = [...byUse].sort((a, b) => a[0] - b[0]).map(([rank, t]) => ({ ...t, rank }));
+      const label = cycles ? `after ${chain.tiers.map((t, k) => `${k + 1}+${n}n`).join('/')} uses` : usesLabel(tiers);
+      const tierAtks = (cycles ? chain.tiers : tiers).map(t => t.sas.find(sa => sa.props.hits != null || sa.props.multiplier != null));
+      if (tierAtks.length > 1 && tierAtks.every(Boolean)) return result(tierAtks, label);
+    }
+    if (!two) return null;
+    // The target's weakness: `actorCondition: { elementDefAttributeLv: { elementType, LvCondition:
+    // { lessEqual: -5 }, isWeaknessMax: true } }` passes at weakness level 5 or deeper, or when
+    // the target is already at its maximum weakness (deeper still). Read from the raw text:
+    // parseDenaArg doesn't take its inline objects and trailing commas.
+    const flat = String(conditionArg ?? '').replace(/\s+/g, ' ');
+    const weak = /^\s*actorCondition: \{ elementDefAttributeLv: \{ elementType: (\d+),? LvCondition: \{ lessEqual: -(\d+) \},?(?: isWeaknessMax: true,?)? \} \}\s*$/.exec(flat);
+    if (weak) {
+      const el = fmtElement(DB.elementTypes[Number(weak[1])] ?? '');
+      const n = Number(weak[2]);
+      if (el && n > 0) return result([elseAtk, ifAtk], `if the target's ${el} weakness level is ${n === 1 ? '0' : `0-${n - 1}`}/${n}+`);
+    }
+    // A status effect on the user: `actorCondition: { hasAnySaEffectTypes: [<DOOM>] }`.
+    const types = /^\s*actorCondition: \{ hasAnySaEffectTypes: \[\s*(\d+)\s*\],? \}\s*$/.exec(flat);
+    if (types && Number(types[1]) === DB.game.conf?.STATUS_AILMENTS_PARAM_EFFECT_TYPE?.DOOM) {
+      return result([elseAtk, ifAtk], "if the user doesn't have/has Doom");
+    }
+    return null;
+  }
+
   function findConditionalAtk(sas) {
     const isAtk = sa => sa.props.hits != null || sa.props.multiplier != null;
     let depth = 0, blockStart = -1, blockElse = -1, elseIfStarts = [];
@@ -2118,7 +2193,15 @@ function generateEffectsText(parsed) {
     const rankAtks = rankChain?.tiers.map(t => t.sas.find(sa => sa.props.hits != null || sa.props.multiplier != null));
     const rankPerHit = rankAtks?.every(Boolean) && new Set(rankAtks.map(a => a.props.hits ?? 1)).size === 1
       ? rankAtks.map(a => resolvePerHit(a, exec)) : null;
-    if (rankPerHit?.every(f => f != null)) {
+    const hitTiers = rankPerHit ? null : hitCountTiers(condAtk, exec.subActions, exec);
+    if (hitTiers) {
+      // "5/15 single attacks (0.60 each) every 1+2n/2+2n uses", "One single attack (3.36)
+      // capped at 49999/69999/89999 after 1/2/3+ uses".
+      const most = Math.max(...hitTiers.hits);
+      const sameHits = new Set(hitTiers.hits).size === 1;
+      const caps = new Set(hitTiers.caps).size > 1 ? ` capped at ${hitTiers.caps.join('/')}` : hitTiers.caps[0] !== 9999 ? ` capped at ${hitTiers.caps[0]}` : '';
+      segs.push(`${sameHits ? hitsWord(most) : hitTiers.hits.join('/')} ${attackNoun(hitTiers.atk, most)}${perHitText(most, hitTiers.perHit.toFixed(2))}${caps} ${hitTiers.label}${hpStr}`);
+    } else if (rankPerHit?.every(f => f != null)) {
       const caps = rankAtks.map(atkCap);
       const capStr = new Set(caps).size > 1 ? ` capped at ${caps.join('/')}` : (caps[0] !== 9999 ? ` capped at ${caps[0]}` : '');
       segs.push(`${hitsWord(hits)} ${atkWord}${perHitText(hits, rankPerHit.map(f => f.toFixed(2)).join('/'))}${capStr} ${rankLabel(rankChain.tiers)}${hpStr}`);
@@ -3825,6 +3908,18 @@ function processBattleJson(jsonText) {
 
   const actors = [...(json.battle.supporter ?? []), ...(json.battle.buddy ?? [])];
   const allAbilities = actors.flatMap(a => [...(a.soul_strikes ?? []), ...(a.abilities ?? [])]);
+  // Where each use counter starts: `option: { key: soulProminenceKai, stateLevel: 1, … }` in a
+  // soul break or mode (Rain's starts at 1). A follow-up that sets its own counter back to 0
+  // isn't a start. Read by the "after 1/2/3+ uses" labels.
+  DB.counterStarts = new Map();
+  for (const ability of allAbilities) {
+    for (const sa of ability.sub_actions ?? []) {
+      const m = /\bkey\s*:\s*(\w+)[^}]*?\bstateLevel\s*:\s*(\d+)/.exec(sa.arg ?? '');
+      const resets = (ability.sub_actions ?? []).some(c => new RegExp(`\\b${m?.[1]}\\b`).test(c.condition_arg ?? ''));
+      if (!m || /increaseLevel/.test(sa.arg) || resets) continue;
+      if (!DB.counterStarts.has(m[1])) DB.counterStarts.set(m[1], Number(m[2]));
+    }
+  }
 
   const resultsEl = document.getElementById('results');
   resultsEl.innerHTML = '';
