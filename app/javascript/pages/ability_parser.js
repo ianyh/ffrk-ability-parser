@@ -478,8 +478,13 @@ function inlinedFollowUp(parsed) {
     }
     effects = effects.replace(/casts the last ability used by [^,]*/gi, ''); // mimic modes
     if (NAMES_A_FOLLOW_UP.test(effects)) return null;
+    // A follow-up also cast by a status outside the family is a shared one, not one of the
+    // family's own (31546773, [Instant ATB 1] and [Instant Cast 1], cast by Crystal Force
+    // Chase Mode: Bartz and by "SB/LB Chase Mode: Instant Cast 1, Instant ATB 1"), so the
+    // family's rows don't decide it.
     const family = row.commonName.includes(':') ? `${row.commonName.split(':')[0]}:` : null;
-    if (family) {
+    const shared = family && casters.some(c => !DB.statusMap[c]?.commonName?.startsWith(family));
+    if (family && !shared) {
       let withRow = 0, without = 0;
       for (const [id, s] of Object.entries(DB.statusMap)) {
         if (id === String(statusId) || !s.commonName?.startsWith(family)) continue;
