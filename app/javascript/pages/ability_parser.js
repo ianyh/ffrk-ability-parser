@@ -1658,16 +1658,53 @@ function generateEffectsText(parsed) {
     if (perHit.some(f => f == null || Math.abs(f - perHit[0]) > 0.001)) return null;
     if (new Set(atks.map(a => JSON.stringify([...a.elements].sort()))).size > 1 || new Set(atks.map(a => attackNoun(a, 2))).size > 1) return null;
     if (new Set(atks.map(hitsOf)).size === 1 && new Set(atks.map(atkCap)).size === 1) return null;
-    // Branches that grant different statuses aren't only an attack that changes: left to the
-    // general wording, so no status is dropped.
     const start = sas.findIndex(sa => (sa.controlTypeRaw ?? 0) === 1 && sa.conditionArg === conditionArg);
     const block = start < 0 ? null : tierChains(sas.slice(start), () => 0, -1)[0];
-    if (!block || new Set(block.tiers.map(t => JSON.stringify(t.sas.filter(sa => !sa.levelIncrease && !sa.levelSet).flatMap(sa => sa.statuses.filter(x => !isLevelTracker(x)).map(x => x.id ?? x)).sort()))).size > 1) return null;
-    const result = (ordered, label) => ({ hits: ordered.map(hitsOf), caps: ordered.map(atkCap), atk: elseAtk, perHit: perHit[0], label });
+    if (!block) return null;
+    // What each branch grants besides its attack, by target.
+    const grantsOf = atk => {
+      const tier = block.tiers.find(t => t.sas.includes(atk));
+      const byT = new Map();
+      for (const sa of tier?.sas ?? []) {
+        if ((sa.controlTypeRaw ?? 0) !== 0 || sa.levelIncrease || sa.levelSet) continue;
+        for (const st of sa.statuses.filter(x => !isLevelTracker(x))) {
+          const t = targetLabel(resolvedTarget(sa, sas));
+          if (!byT.has(t)) byT.set(t, []);
+          byT.get(t).push(st);
+        }
+      }
+      return byT;
+    };
+    const grantKey = atk => JSON.stringify([...grantsOf(atk)].map(([t, sts]) => [t, sts.map(x => x.id ?? x).sort()]).sort());
+    const sameGrants = new Set(atks.map(grantKey)).size === 1;
+    const nested = block.tiers.some(t => t.sas.some(sa => (sa.controlTypeRaw ?? 0) !== 0));
+    // `ordered` are the branches' attacks in the label's order, and `parts` the label's piece
+    // for each: "if the target's Lightning weakness level is " + "0-4"/"5+". Branches that
+    // also grant different statuses (with nothing granted by all of them) get a clause each
+    // with their piece of the condition, as the sheet's Glass Dance has it: "4/8 single
+    // attacks (3.05 each) if the user hasn't/has Icy Vessel, grants [Quick Cast 1] if the
+    // user hasn't Icy Vessel" (Roaring Prompto: "causes [Imperil Lightning 10% (5s)] on
+    // enemy if the target's Lightning weakness level is 0-4"). Labels without pieces (use
+    // chains) only take branches that grant the same.
+    const result = (ordered, label, parts) => {
+      const base = { hits: ordered.map(hitsOf), caps: ordered.map(atkCap), atk: elseAtk, perHit: perHit[0], label: parts ? `${label[0]}${parts.join('/')}${label[1]}` : label, grants: [] };
+      if (sameGrants) return base;
+      const all = ordered.map(grantsOf);
+      const shared = all.some(byT => [...byT].some(([t, sts]) => sts.some(st => all.every(o => (o.get(t) ?? []).some(x => (x.id ?? x) === (st.id ?? st))))));
+      if (!parts || nested || shared) return null;
+      ordered.forEach((atk, k) => {
+        for (const [t, sts] of all[k]) {
+          const names = joinWithAnd(sts.map(st => `[${statusName(st)}]`));
+          const when = ` ${label[0]}${parts[k]}${label[1]}`;
+          base.grants.push(t.includes('enem') ? `Causes ${names}${t.replace(' to ', ' on ')}${when}` : `Grants ${names}${t}${when}`);
+        }
+      });
+      return base;
+    };
     const two = !elseIfAtks.length;
     // Alternating uses: the counter rises after the check.
     const alt = two ? alternationOf(conditionArg, sas) : null;
-    if (alt) return result(alt.ifFirst ? [ifAtk, elseAtk] : [elseAtk, ifAtk], 'every 1+2n/2+2n uses');
+    if (alt) return result(alt.ifFirst ? [ifAtk, elseAtk] : [elseAtk, ifAtk], ['every ', ' uses'], ['1+2n', '2+2n']);
     // Uses of the follow-up itself: "after 1/2/3+ uses".
     const chain = useChains(sas).find(c => sas[c.start].conditionArg === conditionArg);
     if (chain) {
@@ -1688,12 +1725,12 @@ function generateEffectsText(parsed) {
     if (weak) {
       const el = fmtElement(DB.elementTypes[Number(weak[1])] ?? '');
       const n = Number(weak[2]);
-      if (el && n > 0) return result([elseAtk, ifAtk], `if the target's ${el} weakness level is ${n === 1 ? '0' : `0-${n - 1}`}/${n}+`);
+      if (el && n > 0) return result([elseAtk, ifAtk], [`if the target's ${el} weakness level is `, ''], [n === 1 ? '0' : `0-${n - 1}`, `${n}+`]);
     }
     // A status effect on the user: `actorCondition: { hasAnySaEffectTypes: [<DOOM>] }`.
     const types = /^\s*actorCondition: \{ hasAnySaEffectTypes: \[\s*(\d+)\s*\],? \}\s*$/.exec(flat);
     if (types && Number(types[1]) === DB.game.conf?.STATUS_AILMENTS_PARAM_EFFECT_TYPE?.DOOM) {
-      return result([elseAtk, ifAtk], "if the user doesn't have/has Doom");
+      return result([elseAtk, ifAtk], ['if the user ', ' Doom'], ["doesn't have", 'has']);
     }
     return null;
   }
@@ -2301,6 +2338,7 @@ function generateEffectsText(parsed) {
       const sameHits = new Set(hitTiers.hits).size === 1;
       const caps = new Set(hitTiers.caps).size > 1 ? ` capped at ${hitTiers.caps.join('/')}` : hitTiers.caps[0] !== 9999 ? ` capped at ${hitTiers.caps[0]}` : '';
       segs.push(`${sameHits ? hitsWord(most) : hitTiers.hits.join('/')} ${attackNoun(hitTiers.atk, most)}${perHitText(most, hitTiers.perHit.toFixed(2))}${caps} ${hitTiers.label}${hpStr}`);
+      segs.push(...hitTiers.grants);
     } else if (rankPerHit?.every(f => f != null)) {
       const caps = rankAtks.map(atkCap);
       const capStr = new Set(caps).size > 1 ? ` capped at ${caps.join('/')}` : (caps[0] !== 9999 ? ` capped at ${caps[0]}` : '');

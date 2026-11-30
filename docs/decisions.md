@@ -441,7 +441,7 @@ When every branch of an IF / ELSE (ELSE IFs included) makes the same attack and 
   - 6 "every second use" grants with nothing in the other branch (Rain Shot, Seiken Purge, Mysidian Rain).
   - 5 on a status the user has.
   - The rest are one or two of a kind: SB points, mirage count, HP, Doom timer, random branches, characters alive.
-- **Prompto's Accel Mode chase** (Roaring Prompto, 31545808) makes 2 hits and causes [Imperil Lightning 10% (5s)], or 10 hits at weakness level 5+. Its hits differ and so do its grants, which neither rule covers yet. It's the one Other-tab row with the parser's old text left.
+- **Hits and grants that both differ:** when the hit counts or caps differ and the branches also grant different statuses (with none granted by all of them), each branch's grants get their own clause with that branch's part of the condition. This is the form of the sheet's Glass Dance, "4/8 single attacks (3.05 each) if the user hasn't/has Icy Vessel, grants [Quick Cast 1] if the user hasn't Icy Vessel". Prompto's Accel Mode chase (Roaring Prompto, 31545808) makes 2 hits and causes Imperil Lightning, or 10 hits at weakness level 5+: "2/10 single ranged attacks (0.60 each) if the target's Lightning weakness level is 0-4/5+, causes [Imperil Lightning 10% (5s)] on enemy if the target's Lightning weakness level is 0-4". This covers alternating uses, weakness level and Doom. Use chains with different grants keep the old text. On 2026-11-30 Prompto's was the only ability in `toolkit/` it changed.
 
 
 ### Follow-ups picked by the triggering ability's element (2026-11-27, a contributor's choice; not yet reviewed by the owner)
