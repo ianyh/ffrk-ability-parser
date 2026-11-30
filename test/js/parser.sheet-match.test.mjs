@@ -16,7 +16,7 @@ import { loadPage, snapshot, sheetPreviews, FIXTURES } from './harness.mjs';
 const TABS = { sbp: 'soul_breaks', ekp: 'extra', fup: 'other' };
 
 // Matching generated cells, as of the last improvement.
-const FLOOR_TOTAL = 881;
+const FLOOR_TOTAL = 969;
 
 const norm = v => String(v ?? '').replace(/\s+/g, ' ').trim();
 

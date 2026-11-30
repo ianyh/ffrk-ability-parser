@@ -689,6 +689,78 @@ function chainClause(chain) {
   return text;
 }
 
+// A condition whose every branch, ELSE included, makes the same attack makes it whatever the
+// condition says: only what else the branches do depends on it (a Crystal Force Radiant
+// Strike grants Quick Cast and Triplecast, or Instant Cast and Quadracast with 3+ allies).
+// The attack is moved before the block, so it's written once ("Two single attacks (0.90
+// each)", not "(0.90 or 0.90 each)") and the block is worded like any status block. A
+// "whoever sub-action N hit" target that named a removed copy names the kept one.
+//
+// Only for blocks whose wording says what decides them (HOISTED_CONDITIONS), or with nothing
+// else left: for other conditions the status wording would list the grants with no
+// condition, which reads as if every use gave them all.
+const HOISTED_CONDITIONS = [
+  // A count of allies of a job or series, or with an Infusion (not both, which the party
+  // wording doesn't read), IF / ELSE: "if there are 0-2/3+ Dragoon/XIV allies in the party".
+  (conds) => {
+    if (conds.length !== 1 || !/^\s*partyCondition\s*:\s*\{\s*countMatchedByBuddyCondition\s*:/.test(conds[0])) return false;
+    const keys = new Set([...conds[0].matchAll(/(\w+)\s*:/g)].map(m => m[1]));
+    const allowed = ['partyCondition', 'countMatchedByBuddyCondition', 'buddyCondition', 'any', 'isAlive', 'countCondition', 'greaterEqual'];
+    const names = keys.has('anyJobId') || keys.has('anyBuddySeriesId');
+    const attach = keys.has('hasAnyAttachElementByElementIds');
+    return names !== attach && [...keys].every(k => allowed.includes(k) || ['anyJobId', 'anyBuddySeriesId', 'hasAnyAttachElementByElementIds'].includes(k));
+  },
+  // A counter the follow-up raises itself: alternating uses (`remainder: [2, r]`) or a chain
+  // of levels (`greaterEqual: N`), all on one counter: "after 1+3n/2+3n/3+3n uses".
+  (conds, sas) => {
+    const keys = conds.map(c => /^\s*actorCondition\s*:\s*\{\s*generalValue\s*:\s*\{\s*(\w+)\s*:\s*\{\s*stateLevel\s*:\s*\{\s*(?:greaterEqual\s*:\s*\d+|remainder\s*:\s*\[\s*2\s*,\s*[01]\s*\])\s*\}\s*,?\s*\}\s*,?\s*\}\s*,?\s*\}\s*$/.exec(c)?.[1]);
+    return keys.every(k => k && k === keys[0]) && sas.some(sa => sa.levelIncrease?.key === keys[0]);
+  },
+];
+
+function hoistSharedAttacks(sas) {
+  const isAtk = sa => sa.props.hits != null || sa.props.multiplier != null;
+  const sig = sa => JSON.stringify([sa.type, sa.target, sa.targetArgRaw, sa.elements, sa.props]);
+  const out = [];
+  for (let i = 0; i < sas.length; i++) {
+    if (sas[i].controlTypeRaw !== 1) { out.push(sas[i]); continue; }
+    let depth = 0, end = -1;
+    const heads = [];
+    for (let j = i; j < sas.length && end < 0; j++) {
+      const raw = sas[j].controlTypeRaw;
+      if (raw === 1 && depth++ === 0) heads.push(j);
+      else if ((raw === 2 || raw === 3) && depth === 1) heads.push(j);
+      else if (raw === 4 && --depth === 0) end = j;
+    }
+    if (end < 0) { out.push(...sas.slice(i)); break; }
+    const block = sas.slice(i, end + 1);
+    const bodies = heads.map((h, k) => sas.slice(h + 1, heads[k + 1] ?? end));
+    // One attack in each branch, outside any inner block, and none inside one.
+    const atks = bodies.map(body => {
+      let d = 0;
+      const top = body.filter(sa => { const raw = sa.controlTypeRaw; if (raw === 1) d++; if (raw === 4) d--; return d === 0 && raw === 0 && isAtk(sa); });
+      return top.length === 1 && body.filter(isAtk).length === 1 ? top[0] : null;
+    });
+    const shared = sas[heads[heads.length - 1]].controlTypeRaw === 3 && heads.length > 1
+      && atks.every(a => a && sig(a) === sig(atks[0]));
+    const nothingElse = bodies.every(body => body.every(sa => atks.includes(sa)));
+    const conds = heads.slice(0, -1).map(h => sas[h].conditionArg ?? '');
+    // A branch left with nothing (a grant on every second use only) has no wording yet.
+    const everyBranch = bodies.every(body => body.some(sa => !atks.includes(sa) && (sa.controlTypeRaw ?? 0) === 0 && sa.statuses.length && !sa.levelIncrease && !sa.levelSet));
+    if (!shared || !(nothingElse || (everyBranch && HOISTED_CONDITIONS.some(worded => worded(conds, sas))))) { out.push(...block); i = end; continue; }
+    const kept = atks[0];
+    if (nothingElse) { out.push(kept); i = end; continue; }
+    const dropped = new Set(atks.slice(1).map(a => a.processOrder));
+    const rest = block.filter(sa => !atks.includes(sa)).map(sa => {
+      const m = /processOrder\s*:\s*(\d+)/.exec(sa.targetArgRaw ?? '');
+      return m && dropped.has(Number(m[1])) ? { ...sa, targetArgRaw: sa.targetArgRaw.replace(m[0], `processOrder: ${kept.processOrder}`) } : sa;
+    });
+    out.push(kept, ...rest);
+    i = end;
+  }
+  return out;
+}
+
 function parseAbility(ability, allAbilities, parsedSet) {
   if (parsedSet.has(ability.ability_id)) return null;
   parsedSet.add(ability.ability_id);
@@ -1101,9 +1173,6 @@ function parseAbility(ability, allAbilities, parsedSet) {
                 sub.synchroConditions.push({ slot: Number(slotKey), conditions });
               }
             }
-            // Sets a counter back: `option: { key: treasureRush, stateLevel: 0 }` (Treasure Rush
-            // starts its cycle again after its top tier).
-            if (v?.key && v.stateLevel != null && v.increaseLevel == null) sub.levelSet = { key: String(v.key).trim(), level: Number(v.stateLevel) };
             if (v?.increaseLevel != null) {
               sub.isStateLevelIncrement = true;
               sub.levelIncrease = { key: v.key, by: Number(v.increaseLevel) };
@@ -1119,8 +1188,16 @@ function parseAbility(ability, allAbilities, parsedSet) {
         }
       }
 
+      // Sets a counter: `option: { key: treasureRush, stateLevel: 0 }` (Treasure Rush starts
+      // its cycle again after its top tier), or the same in a list, `option: [{ key:
+      // dDvineBreak, stateLevel: 0, maxLevel: 3, … }]` (Meliadoul's Dual Divine Break). Read
+      // from the text, as for DB.counterStarts.
+      const set = /\bkey\s*:\s*(\w+)[^}]*?\bstateLevel\s*:\s*(\d+)/.exec(sa.arg ?? '');
+      if (set && !/increaseLevel/.test(sa.arg)) sub.levelSet = { key: set[1], level: Number(set[2]) };
+
       result.subActions.push(sub);
     }
+    result.subActions = hoistSharedAttacks(result.subActions);
   }
 
   // For EXTRA_ZETSUGI soul strikes, store the personal (hero) ability IDs from
@@ -1457,7 +1534,8 @@ function generateEffectsText(parsed) {
   const alternationOf = (cond, sas) => {
     const m = /^\s*actorCondition\s*:\s*\{\s*generalValue\s*:\s*\{\s*(\w+)\s*:\s*\{\s*stateLevel\s*:\s*\{\s*remainder\s*:\s*\[\s*2\s*,\s*([01])\s*\]\s*\}\s*,?\s*\}\s*,?\s*\}\s*,?\s*\}\s*$/.exec(cond ?? '');
     if (!m || !sas.some(sa => sa.levelIncrease?.key === m[1])) return null;
-    return { ifFirst: m[2] === '0' };
+    // From an odd start (set by the soul break), the first use takes the other branch.
+    return { ifFirst: (m[2] === '0') !== Boolean((DB.counterStarts?.get(m[1]) ?? 0) % 2) };
   };
   // Such chains whose branches all check the same counter, which the sub-actions raise.
   function useChains(sas) {
@@ -1467,14 +1545,54 @@ function generateEffectsText(parsed) {
       return keys.size === 1 && raised.has([...keys][0]);
     });
   }
-  // "after 1/2/3+ uses": level N is checked on use N+1, as the counter rises after the check.
-  function usesLabel(tiers) {
-    const parts = tiers.map((t, k) => {
-      const from = t.rank + 1, next = tiers[k + 1]?.rank;
-      if (next == null) return `${from}+`;
-      return next > from ? `${from}-${next}` : `${from}`;
-    });
-    return `after ${parts.join('/')} uses`;
+  // What each use of a follow-up gets from a use chain, played out from where the soul break
+  // sets the counter (DB.counterStarts, else 0) through the sub-actions that raise it or set
+  // it back, before or after the check. `keyOf(tier)` says which tiers read the same (the
+  // same attack, the same grant). Returns { steps, label }: `steps` are the tiers in the
+  // order the uses reach them, one per change, and `label` is "after 1/2-3/4+ uses" when
+  // the uses settle on the last one, or "after 1+3n/2+3n/3+3n uses" when they cycle from
+  // the first use. Null for any other pattern. A tier the uses never reach is left out
+  // (Cloud (Dark)'s Roaring chase starts at 1 and rises before the check, so its first use
+  // already has the middle cap); Meliadoul's Dual Divine Break starts at 1 and sets its
+  // counter back to 0 at the top tier, so it cycles through its three debuffs.
+  function useSequence(chain, sas, keyOf) {
+    const key = useCounterOf(sas[chain.start].conditionArg)?.key;
+    if (!key) return null;
+    let level = DB.counterStarts?.get(key) ?? 0;
+    const step = sa => {
+      if (sa.levelSet?.key === key) level = sa.levelSet.level;
+      if (sa.levelIncrease?.key === key) level += sa.levelIncrease.by;
+    };
+    const USES = 24;
+    const seq = [];
+    for (let use = 0; use < USES; use++) {
+      for (let i = 0; i < sas.length; i++) {
+        if (i === chain.start) {
+          const tier = [...chain.tiers].reverse().find(t => t.rank <= level) ?? chain.tiers[0];
+          seq.push(tier);
+          tier.sas.forEach(step);
+          i = chain.end;
+        } else if ((sas[i].controlTypeRaw ?? 0) === 0) step(sas[i]);
+      }
+    }
+    const keys = seq.map(keyOf);
+    // Settles: each tier once, in a run, and the last one from then on.
+    const runs = keys.map((k, u) => ({ k, u })).filter((x, u) => u === 0 || x.k !== keys[u - 1]);
+    if (new Set(runs.map(r => r.k)).size === runs.length && runs[runs.length - 1].u < USES / 2) {
+      const parts = runs.map((r, j) => {
+        const from = r.u + 1, to = runs[j + 1]?.u;
+        if (to == null) return `${from}+`;
+        return to > from ? `${from}-${to}` : `${from}`;
+      });
+      return { steps: runs.map(r => seq[r.u]), label: `after ${parts.join('/')} uses` };
+    }
+    // Cycles from the first use through distinct tiers.
+    for (let p = 2; p <= chain.tiers.length; p++) {
+      if (new Set(keys.slice(0, p)).size === p && keys.every((k, u) => k === keys[u % p])) {
+        return { steps: seq.slice(0, p), label: `after ${keys.slice(0, p).map((_, k) => `${k + 1}+${p}n`).join('/')} uses` };
+      }
+    }
+    return null;
   }
   // Every IF / ELSE IF … / ELSE chain whose branches all pass tierOf (the ELSE is elseTier).
   function tierChains(sas, tierOf, elseTier) {
@@ -1547,36 +1665,18 @@ function generateEffectsText(parsed) {
     if (!block || new Set(block.tiers.map(t => JSON.stringify(t.sas.filter(sa => !sa.levelIncrease && !sa.levelSet).flatMap(sa => sa.statuses.filter(x => !isLevelTracker(x)).map(x => x.id ?? x)).sort()))).size > 1) return null;
     const result = (ordered, label) => ({ hits: ordered.map(hitsOf), caps: ordered.map(atkCap), atk: elseAtk, perHit: perHit[0], label });
     const two = !elseIfAtks.length;
-    // Alternating uses: the counter starts at 0 and rises after the check.
+    // Alternating uses: the counter rises after the check.
     const alt = two ? alternationOf(conditionArg, sas) : null;
-    if (alt) {
-      // From an odd start (set by the soul break), the first use takes the other branch.
-      const key = /generalValue\s*:\s*\{\s*(\w+)/.exec(conditionArg)?.[1];
-      const ifFirst = alt.ifFirst !== Boolean((DB.counterStarts?.get(key) ?? 0) % 2);
-      return result(ifFirst ? [ifAtk, elseAtk] : [elseAtk, ifAtk], 'every 1+2n/2+2n uses');
-    }
+    if (alt) return result(alt.ifFirst ? [ifAtk, elseAtk] : [elseAtk, ifAtk], 'every 1+2n/2+2n uses');
     // Uses of the follow-up itself: "after 1/2/3+ uses".
     const chain = useChains(sas).find(c => sas[c.start].conditionArg === conditionArg);
     if (chain) {
-      // A chain whose top tier sets the counter back to 0 cycles: "after 1+3n/2+3n/3+3n uses".
-      const key = useCounterOf(sas[chain.start].conditionArg)?.key;
-      const top = chain.tiers[chain.tiers.length - 1];
-      const n = chain.tiers.length;
-      const cycles = top.rank === n - 1 && chain.tiers.every((t, k) => t.rank === k)
-        && top.sas.some(sa => sa.levelSet?.key === key && sa.levelSet.level === 0);
-      // Level N is checked on use N+1 when the counter starts at 0 and rises after the check.
-      // It may start higher (Rain's starts at 1) or rise before the check (Cloud (Dark)'s
-      // Roaring chase), which moves every tier earlier. A tier already passed on the first use
-      // is never reached (Cloud (Dark)'s first chase has the middle cap): only the highest
-      // tier reached on each use is kept.
-      const raisedBefore = sas.findIndex(sa => sa.levelIncrease?.key === key) < chain.start;
-      const shift = (DB.counterStarts?.get(key) ?? 0) + (raisedBefore ? 1 : 0);
-      const byUse = new Map();
-      for (const t of chain.tiers) byUse.set(Math.max(t.rank - shift, 0), t);
-      const tiers = [...byUse].sort((a, b) => a[0] - b[0]).map(([rank, t]) => ({ ...t, rank }));
-      const label = cycles ? `after ${chain.tiers.map((t, k) => `${k + 1}+${n}n`).join('/')} uses` : usesLabel(tiers);
-      const tierAtks = (cycles ? chain.tiers : tiers).map(t => t.sas.find(sa => sa.props.hits != null || sa.props.multiplier != null));
-      if (tierAtks.length > 1 && tierAtks.every(Boolean)) return result(tierAtks, label);
+      // Played out from the counter's start: "after 1/2/3+ uses", or "after 1+3n/2+3n/3+3n
+      // uses" when the top tier sets the counter back (Treasure Rush).
+      const atkOf = t => t.sas.find(sa => sa.props.hits != null || sa.props.multiplier != null);
+      const uses = useSequence(chain, sas, t => { const a = atkOf(t); return a ? `${hitsOf(a)}|${atkCap(a)}` : null; });
+      const tierAtks = uses?.steps.map(atkOf);
+      if (tierAtks?.length > 1 && tierAtks.every(Boolean)) return result(tierAtks, uses.label);
     }
     if (!two) return null;
     // The target's weakness: `actorCondition: { elementDefAttributeLv: { elementType, LvCondition:
@@ -2440,19 +2540,27 @@ function generateEffectsText(parsed) {
     const byUses = condStat && rankOf(condStat.conditionArg) == null && useCounterOf(condStat.conditionArg) != null;
     if (condStat && (rankOf(condStat.conditionArg) != null || byUses)) {
       const chain = (byUses ? useChains : rankChains)(exec.subActions).find(c => exec.subActions[c.start].conditionArg === condStat.conditionArg);
-      const grants = chain?.tiers.map(t => t.sas.filter(sa => (sa.controlTypeRaw ?? 0) === 0 && sa.statuses.length && !sa.levelIncrease?.status)
+      const grants = chain?.tiers.map(t => t.sas.filter(sa => (sa.controlTypeRaw ?? 0) === 0 && sa.statuses.length && !sa.levelIncrease?.status && !sa.levelSet)
         .flatMap(sa => sa.statuses.filter(s => !isLevelTracker(s) && !isCounterStep(s)).map(s => ({ s, target: resolvedTarget(sa, exec.subActions) }))));
       if (grants?.every(g => g.length)) {
         const key = g => `${g.s.id}|${targetLabel(g.target)}`;
         const everyRank = grants[0].filter(g => grants.every(gs => gs.some(x => key(x) === key(g))));
         const differ = grants.map(gs => gs.filter(g => !everyRank.some(x => key(x) === key(g))));
         const targets = new Set(differ.flat().map(g => targetLabel(g.target)));
-        if (differ.every(d => d.length === 1) && targets.size === 1) {
+        // Steps in a row that grant the same status are one: "[125/200% ATB] after 1/2+ uses".
+        // Played out from the counter's start, so a chain that sets its counter back cycles:
+        // "causes [A]/[B]/[C] on enemy after 1+3n/2+3n/3+3n uses".
+        const one = differ.every(d => d.length === 1) && targets.size === 1;
+        const differOf = tier => differ[chain.tiers.indexOf(tier)][0];
+        const uses = one && byUses ? useSequence(chain, exec.subActions, tier => differOf(tier).s.id) : null;
+        if (one && (!byUses || uses)) {
           const t = [...targets][0];
-          // Steps in a row that grant the same status are one: "[125/200% ATB] after 1/2+ uses".
-          const steps = chain.tiers.map((tier, k) => ({ rank: tier.rank, d: differ[k][0] })).filter((x, k, all) => k === 0 || x.d.s.id !== all[k - 1].d.s.id);
-          rankClause = byUses ? `${rankNames(steps.map(x => statusName(x.d.s)))}${t} ${usesLabel(steps)}`
-            : `${rankNames(differ.map(d => statusName(d[0].s)))}${t === ' to all allies' ? '' : t} ${rankLabel(chain.tiers)}`;
+          if (byUses) {
+            const names = rankNames(uses.steps.map(tier => statusName(differOf(tier).s)));
+            rankClause = t.includes('enem') ? `${CAUSES}${names}${t.replace(' to ', ' on ')} ${uses.label}` : `${names}${t} ${uses.label}`;
+          } else {
+            rankClause = `${rankNames(differ.map(d => statusName(d[0].s)))}${t === ' to all allies' ? '' : t} ${rankLabel(chain.tiers)}`;
+          }
           for (const { s, target } of everyRank) {
             const tLabel = targetLabel(target);
             if (!byTarget.has(tLabel)) byTarget.set(tLabel, []);
