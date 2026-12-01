@@ -2466,7 +2466,17 @@ function generateEffectsText(parsed) {
       const stackStr = sa.props.maxLevel === 5 ? ' with Secondary Stacking'
                      : sa.props.maxLevel === 3 ? ' with Stacking'
                      : '';
-      return sa.elements.filter(e => e && e !== 'NE').map(e => ({
+      const elems = sa.elements.filter(e => e && e !== 'NE');
+      // Several elements: the one the entry attack dealt, a clause of its own, as on the Soul
+      // Breaks tab ("grants [Attach Fire]/[Attach Water] if entry damage was Fire/Water";
+      // docs/decisions.md "Effects punctuation").
+      if (elems.length > 1) return [{
+        id:              `_attach_${elems.join('_')}`,
+        _clause:         { verb: 'Grants', text: `${elems.map(e => `[Attach ${e}${lvStr}${stackStr}]`).join('/')} if entry damage was ${elems.join('/')}` },
+        _target:         'default',
+        _partyCondition: null,
+      }];
+      return elems.map(e => ({
         id:              `_attach_${e}`,
         commonName:      `Attach ${e}${lvStr}${stackStr}`,
         _target:         'default',
