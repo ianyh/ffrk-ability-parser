@@ -246,6 +246,8 @@ These are multi-effect modes, which need per-family composition rules.
 - whether one row is the form to use. The sheet has 1 combined family (Chirpy Pilot Mode) and 1 split one (Sisterly Spirit Mode's "Scourge Splash (Water)" and "(Poison)"); 8 more families have no rows yet;
 - the wording: the parser writes "grants Imperil X 10% (5s), where X is the element of the triggering ability"; the sheet's row has "causes Imperil X 10% (5s) where the imperil element matches that of the elemental damage dealt by the triggering ability". The row also says "100% hit rate", which the parser doesn't write at all, though 333 Other rows say it (a separate gap).
 
+**Crystal Force attach elements (2026-12-01):**
+- two rows that list a Crystal Force ability's attach elements as if it granted all of them, though the game grants the one its attack dealt (2026-12-01): Vivi 31547190 ("[Attach Fire], [Attach Ice], [Attach Lightning], [Attach Poison] to user") and Sice 31545943 ("[Attach Dark] and [Attach Poison]"). The other 4 such rows split them (decisions.md, "Attach by entry damage").
 
 **Tactical mode-row summary (settled by the owner's style decision):** some Tactical mode rows hold a hand-written summary ("Tactical Awoken Mode & +500 ATK to user Tactical Awoken Mode: Dark Ability Boost, …"). The owner prefers the broken-out style (statuses named on the soul break row, each described in its own Status-tab row), which is what the parser produces; the parser's "Not on the Status tab" section supplies the status rows.
 

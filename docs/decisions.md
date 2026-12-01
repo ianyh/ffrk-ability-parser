@@ -598,6 +598,9 @@ A Synchro soul break's two commands have rows on the sheet's Synchro tab (gid 13
 - **Condition names come from the tab.** "Synchro Condition" is the tab's own name for the ID ("17" is "Darkness", "2003" is "Dark, Fire"), learned from its rows, or the element's name for an element ID. Any other ID gets the placeholder `<synchro condition N>`.
 - **Name.** It comes from the tab when the tab has the command, and is otherwise left blank for whoever pastes the row to translate from the Name (JP).
 
+### Crystal Force attach (parser)
+- **Attach by entry damage** (2026-12-01, a contributor's choice; not yet reviewed by the owner). A Crystal Force ability that attaches the element its attack dealt (sub-action type 18 with `increaseLv` and several `elementIds`) reads like a soul break's: "grants [Attach Fire]/[Attach Water]/[Attach Wind]/[Attach Earth] if entry damage was Fire/Water/Wind/Earth" (Bartz 31546765). Before this, the parser listed each element as a grant ("[Attach Fire], [Attach Water], … to the user"), as if it granted all of them. The tab splits them on 4 of the 6 abilities that do this (Wedge 31546699, Bartz, Vincent 31547352, Serah 31547105, worded "based on command damage" or with no condition). The other 2 list them, as the parser did: Vivi 31547190 ("[Attach Fire], [Attach Ice], [Attach Lightning], [Attach Poison] to user") and Sice 31545943 ("[Attach Dark] and [Attach Poison]"). These two are sheet errors in the backlog. The batch compares complete rows by what they grant, not their wording, so it doesn't list them. With the toolkit export of 2026-12-01, the batch's suggestions for Wedge, Bartz and Vincent changed to this form; only Bartz's golden row changed.
+
 ### Scope
 The refactor covers the Ability Parser and the Status Decoder. `scripts/infer_statuses.py` is left as it is.
 
