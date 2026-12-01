@@ -3634,9 +3634,12 @@ function renderAbility(parsed, depth, ctx) {
 
   // Other tab column preview — for follow-up (chase) abilities
   if (DB.chaseAbilityIdToKey[parseInt(parsed.abilityId)]) {
-    const inlinedIn = inlinedFollowUp(parsed);
-    const family = inlinedIn ? null : elementChaseFamily(parsed.abilityId, ctx);
-    if (inlinedIn) {
+    const unrelated = unrelatedFollowUp(parsed.abilityId);
+    const inlinedIn = unrelated ? null : inlinedFollowUp(parsed);
+    const family = unrelated || inlinedIn ? null : elementChaseFamily(parsed.abilityId, ctx);
+    if (unrelated) {
+      html += `<div class="sb-meta">Other tab: no row from this soul break; it's here only because another ability names it, and it's cast by ${unrelated.map(n => `[${escHtml(n)}]`).join(', ')}, which this soul break doesn't grant.</div>`;
+    } else if (inlinedIn) {
       html += `<div class="sb-meta">Other tab: no row; the Status tab describes it in ${inlinedIn.map(n => `[${escHtml(n)}]`).join(', ')}.</div>`;
     } else if (family && String(parsed.abilityId) !== family.lead) {
       const leadRow = lookupOtherAbility(family.lead);
@@ -3701,6 +3704,40 @@ function renderAbility(parsed, depth, ctx) {
 // need their parent soul break's character, realm or name. recordRelations()
 // collects these while the actor's abilities are processed (soul_strikes come
 // before abilities, so parents are seen first); renderAbility() reads them.
+// What a paste's abilities refer to. relatedOnly: abilities that nothing refers to except an
+// action-226 ability's arg1, which battle.js never reads. Usually that's the soul break's own
+// follow-up (Kain's ASB → 轟撃・カイン雷, cast by the Accel Mode the ASB grants), but not always:
+// Gau's ASB (20850024) names Garland's Dual Awoken chase Dカオスシフト (31544429) there.
+// numbers: every number in each ability's JSON (its args and sub-actions), by ability ID.
+function pasteReferences(abilities) {
+  const refs = new Set(), related = new Set(), numbers = new Map();
+  for (const a of abilities) {
+    const own = new Set();
+    for (const [k, v] of Object.entries(a.options ?? {})) {
+      if (!/^arg\d+$/.test(k) || !v || v === '0') continue;
+      own.add(String(v));
+      if (String(a.action_id) === '226' && k === 'arg1') related.add(String(v)); else refs.add(String(v));
+    }
+    for (const sa of a.sub_actions ?? []) for (const m of String(sa.arg ?? '').matchAll(/\d+/g)) { own.add(m[0]); refs.add(m[0]); }
+    if (a.options?.status_ailments_id && a.options.status_ailments_id !== '0') own.add(String(a.options.status_ailments_id));
+    numbers.set(String(a.ability_id), own);
+  }
+  return { relatedOnly: new Set([...related].filter(id => !refs.has(id))), numbers };
+}
+
+// A follow-up that's in the paste only because an action-226 arg1 names it, and that no status in
+// the paste casts: the statuses that cast it (Status-tab names), or null when it belongs here or
+// the game data hasn't loaded. Such a follow-up gets no Other row from this paste
+// (docs/decisions.md "Follow-ups another soul break's ability names").
+function unrelatedFollowUp(abilityId) {
+  const id = String(abilityId);
+  if (!DB.pasteRefs?.relatedOnly.has(id)) return null;
+  const casters = (statusCasters()[parseInt(id)] ?? []).map(String);
+  if (!casters.length) return null;
+  const inPaste = [...DB.pasteRefs.numbers].some(([owner, nums]) => owner !== id && casters.some(c => nums.has(c)));
+  return inPaste ? null : casters.map(c => DB.statusMap[c]?.commonName ?? DB.statusAilments[c] ?? c);
+}
+
 function newRelations() {
   return {
     cfParent:          {}, // CF ability ID → { character, sbName }
@@ -4085,6 +4122,10 @@ function processBattleJson(jsonText) {
       if (!DB.counterStarts.has(m[1])) DB.counterStarts.set(m[1], Number(m[2]));
     }
   }
+
+  // Abilities that only an action-226 ability's arg1 points at (ACTION_ARG_SUPPLEMENTS 226), and
+  // the numbers each ability's JSON holds, for unrelatedFollowUp.
+  DB.pasteRefs = pasteReferences(allAbilities);
 
   const resultsEl = document.getElementById('results');
   resultsEl.innerHTML = '';
