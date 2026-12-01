@@ -247,7 +247,11 @@ These are multi-effect modes, which need per-family composition rules.
 - the wording: the parser writes "grants Imperil X 10% (5s), where X is the element of the triggering ability"; the sheet's row has "causes Imperil X 10% (5s) where the imperil element matches that of the elemental damage dealt by the triggering ability". The row also says "100% hit rate", which the parser doesn't write at all, though 333 Other rows say it (a separate gap).
 
 **Crystal Force attach elements (2026-12-01):**
-- two rows that list a Crystal Force ability's attach elements as if it granted all of them, though the game grants the one its attack dealt (2026-12-01): Vivi 31547190 ("[Attach Fire], [Attach Ice], [Attach Lightning], [Attach Poison] to user") and Sice 31545943 ("[Attach Dark] and [Attach Poison]"). The other 4 such rows split them (decisions.md, "Attach by entry damage").
+- Crystal Force rows whose attach elements disagree with the game (2026-12-01). All 6 abilities grant "[Attach X with Stacking]" for the element their attack dealt (`maxLv: 2`; decisions.md, "Attach at `maxLv: 2`" and "Attach by entry damage"):
+  - Vivi 31547190 lists them, plain: "[Attach Fire], [Attach Ice], [Attach Lightning], [Attach Poison] to user";
+  - Sice 31545943 lists them, plain: "[Attach Dark] and [Attach Poison]";
+  - Serah 31547105 splits them but plain: "[Attach Ice]/[Attach Water] to user based on command damage";
+  - Wedge 31546699 says "with Secondary Stacking", which is `maxLv: 5`; its ability has `maxLv: 2`.
 
 **Tactical mode-row summary (settled by the owner's style decision):** some Tactical mode rows hold a hand-written summary ("Tactical Awoken Mode & +500 ATK to user Tactical Awoken Mode: Dark Ability Boost, …"). The owner prefers the broken-out style (statuses named on the soul break row, each described in its own Status-tab row), which is what the parser produces; the parser's "Not on the Status tab" section supplies the status rows.
 
