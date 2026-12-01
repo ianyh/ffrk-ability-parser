@@ -28,3 +28,22 @@ test("a follow-up shared with a status outside the family isn't kept by the fami
   assert.doesNotMatch(html, /id="fup-tsv-31546773"/);
   assert.match(html, /Other tab: no row; the Status tab describes it in \[Crystal Force Chase Mode: Bartz\], \[SB\/LB Chase Mode: Instant Cast 1, Instant ATB 1\]/);
 });
+
+test("a follow-up that only an action-226 arg1 names, and that nothing in the paste casts, gets no Other row", async () => {
+  // Gau's ASB effect (31544437) names Garland's Dual Awoken chase Dカオスシフト (31544429) in its
+  // arg1, which battle.js never reads, so the export includes it. Only Garland's Dual Awoken Dark
+  // Mode II casts it. Here a Bartz ability's arg1 names it the same way (docs/decisions.md
+  // "Follow-ups another soul break's ability names").
+  const sb = JSON.parse(fixture('bartz-casb.txt'));
+  const named = sb.abilities.find(a => String(a.ability_id) === '31546776');
+  named.options = { ...named.options, arg1: '31544429' };
+  sb.abilities.push({ ability_id: '31544429', action_id: '226', category_id: '18', exercise_type: '1',
+    options: { name: 'Dカオスシフト', target_range: '1', target_segment: '2', target_method: '1', active_target_method: '1', cast_time: '10' }, sub_actions: [] });
+  const page = await loadPage('ability_parser');
+  page.eval(`processBattleJson(${JSON.stringify(JSON.stringify(sb))})`);
+  const html = page.document.getElementById('results').innerHTML;
+  assert.doesNotMatch(html, /id="fup-tsv-31544429"/);
+  assert.match(html, /Other tab: no row from this soul break; it's here only because another ability names it, and it's cast by \[[^\]]+\], which this soul break doesn't grant/);
+  // Bartz's own follow-ups keep theirs.
+  assert.match(html, /id="fup-tsv-31546777"|id="cfp-tsv-31546765"/);
+});
