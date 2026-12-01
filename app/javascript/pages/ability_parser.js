@@ -2463,9 +2463,7 @@ function generateEffectsText(parsed) {
       if (sa.props.attachIncreaseLv == null || sa.elements.length === 0) return [];
       const lv       = sa.props.attachIncreaseLv;
       const lvStr    = lv > 1 ? ` ${lv}` : '';
-      const stackStr = sa.props.maxLevel === 5 ? ' with Secondary Stacking'
-                     : sa.props.maxLevel === 3 ? ' with Stacking'
-                     : '';
+      const stackStr = attachStacking(sa.props.maxLevel);
       const elems = sa.elements.filter(e => e && e !== 'NE');
       // Several elements: the one the entry attack dealt, a clause of its own, as on the Soul
       // Breaks tab ("grants [Attach Fire]/[Attach Water] if entry damage was Fire/Water";
@@ -2765,10 +2763,7 @@ function generateEffectsText(parsed) {
   const attachStrsSeen = new Set();
   for (const sa of [...parsed.subActions, ...(exec !== parsed ? exec.subActions : [])]) {
     if (sa.type === 'ATTACH_ELEMENT_BY_ATTACK_ELEMENT' || sa.type === '18') {
-      // maxLv 5 → Secondary Stacking, 3 → Stacking (docs/decisions.md "increaseLv + maxLv").
-      const stackStr = sa.props.maxLevel === 5 ? ' with Secondary Stacking'
-                     : sa.props.maxLevel === 3 ? ' with Stacking'
-                     : '';
+      const stackStr = attachStacking(sa.props.maxLevel);
       const elemTags = sa.elements.filter(e => e && e !== 'NE' && !ebmAttachElems.has(e)).map(e => `[Attach ${e}${stackStr}]`);
       if (elemTags.length) {
         const key = elemTags.join('/');
@@ -2842,6 +2837,15 @@ function collapsePrismatic(text) {
     }
     return out.length < 2 ? `[${out[0]}]` : `[${out.slice(0, -1).join('], [')}] and [${out[out.length - 1]}]`;
   });
+}
+
+// An attach sub-action's maxLv picks the status, as battle.js's table of built-in attach
+// abilities does (getBuiltinAbilityIdOfInflictAttachElementToExecuter): none →
+// INCREASE_ATTACH_ELEMENT_FIRE_LEVEL_1 [Attach Fire], 2 → …_MAX_LEVEL_2_AND_LEVEL_1
+// [Attach Fire with Stacking], 5 → SET_…_SECONDARY_MAX_… [Attach Fire with Secondary
+// Stacking] (docs/decisions.md "increaseLv + maxLv").
+function attachStacking(maxLevel) {
+  return maxLevel === 5 ? ' with Secondary Stacking' : maxLevel === 2 ? ' with Stacking' : '';
 }
 
 // ─── Soul break lookup ────────────────────────────────────────────────────────
