@@ -852,6 +852,7 @@ function parseAbility(ability, allAbilities, parsedSet) {
     result.statuses.push(...statuses.map(s => ({
       ...s,
       target: 'default',
+      fromAbility: true,
       hitChance: chance,
       autoHit: chance === 998,
     })));
@@ -867,6 +868,7 @@ function parseAbility(ability, allAbilities, parsedSet) {
       const rawVal = opts[argKey];
       if (rawVal === undefined || rawVal === '' || rawVal === null) continue;
       const numVal = Number(rawVal);
+      const statusesBefore = result.statuses.length;
 
       switch (argType) {
         case 'damageFactor':
@@ -1060,7 +1062,29 @@ function parseAbility(ability, allAbilities, parsedSet) {
         default:
           if (rawVal && rawVal !== '0') result.unknownArgs.push({ type: argType, value: rawVal });
       }
+      // A template status ("ATK and MAG +X%") takes its value from the arg after it, labelled
+      // rate or amount: action 170's arg2/arg3, action 77's id/amount pairs (docs/decisions.md
+      // "Template statuses").
+      if (result.statuses.length > statusesBefore && /^(rate|amount)$/.test(formula[`arg${argNum + 1}`] ?? '')) {
+        const value = Number(opts[`arg${argNum + 1}`]);
+        if (value) for (const s of result.statuses.slice(statusesBefore)) s.value = value;
+      }
     }
+    // The ability's own status takes the action's rate (battle.js: statusAilmentsOptions.boost.rate),
+    // as in PhysicalAttackMultiAndCustomParamAndSelfSaAction: "[ATK and MAG -50%]".
+    if (result.props.rate != null && Number(result.props.rate)) {
+      for (const s of result.statuses) if (s.fromAbility && s.value == null && /X%/.test(s.commonName ?? '')) s.value = Number(result.props.rate);
+    }
+    // A lowered stat on an attack is the enemy's ("[ATK and MAG -50%]" on Break Shot's target); the
+    // ability's other status can be the user's own mode (Brave Mode, Burst Mode), so only debuffs
+    // move (docs/decisions.md "Template statuses").
+    if (DB.targetSegment[opts.target_segment] === 'OPPONENT') {
+      const enemyTarget = DB.targetRange[opts.target_range] === 'ALL' ? 'OPPONENT_ALL' : 'OPPONENT_SINGLE';
+      for (const s of result.statuses) if (s.fromAbility && s.value < 0) s.target = enemyTarget;
+    }
+    // The same template status from status_ailments_id, without its value: the one with it wins.
+    const valued = new Set(result.statuses.filter(s => s.value != null).map(s => s.id));
+    if (valued.size) result.statuses = result.statuses.filter(s => s.value != null || !valued.has(s.id));
   }
 
   // Collect action args for display: scan all opts.arg1..arg30 with non-zero values.
@@ -1315,7 +1339,9 @@ function generateEffectsText(parsed) {
 
   // Best available display name for a status object
   function statusName(s) {
-    return s.commonName ?? s.codedName ?? `STATUS_${s.id}`;
+    const name = s.commonName ?? s.codedName ?? `STATUS_${s.id}`;
+    // A template status with its value: "ATK and MAG +X%" at -40 is "ATK and MAG -40%".
+    return s.value != null ? name.replace(/([+-]?)X(?=%)/, (m, sign) => `${sign || s.value < 0 ? (s.value < 0 ? '-' : '+') : ''}${Math.abs(s.value)}`) : name;
   }
 
   // True for mode-level tracker statuses that don't belong in a plain effects line
