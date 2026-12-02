@@ -126,6 +126,29 @@ async function loadBattleJs() {
       const ids = m[2].match(/\d+/g)?.map(Number) ?? [];
       if (ids.length) DB.bundleContents[bundleId] = ids;
     }
+    // Today's battle.js lists each group's statuses by key, sometimes adding another group's:
+    // X[v.STATUS_AILMENTS_BUNDLE.PROTECT_SHELL_HASTE_BUNDLE]=[m.PROTECT,m.SHELL,m.HASTE]
+    // X[v.STATUS_AILMENTS_BUNDLE.A]=[m.B].concat(X[v.STATUS_AILMENTS_BUNDLE.C])
+    // (keys survive minification). Groups assigned from a variable aren't read.
+    {
+      const bundleIds = maps.STATUS_AILMENTS_BUNDLE ?? {}, statusIds = maps.STATUS_AILMENTS_TYPE ?? {};
+      const listed = new Map();
+      for (const m of js.matchAll(/STATUS_AILMENTS_BUNDLE\.([A-Z0-9_]+)\]=\[([^\]]*)\]((?:\.concat\([^)]*\)+)*)/g)) {
+        const id = bundleIds[m[1]];
+        if (id == null || DB.bundleContents[id] || listed.has(id)) continue;
+        const own = [...m[2].matchAll(/\.([A-Z][A-Z0-9_]*)/g)].map(x => statusIds[x[1]]).filter(v => v != null);
+        const more = [...m[3].matchAll(/STATUS_AILMENTS_BUNDLE\.([A-Z0-9_]+)/g)].map(x => bundleIds[x[1]]).filter(v => v != null);
+        listed.set(id, { own, more });
+      }
+      const contents = (id, seen = new Set()) => {
+        if (DB.bundleContents[id]) return DB.bundleContents[id];
+        const b = listed.get(id);
+        if (!b || seen.has(id)) return [];
+        seen.add(id);
+        return [...b.own, ...b.more.flatMap(o => contents(o, seen))];
+      };
+      for (const id of listed.keys()) { const ids = contents(id); if (ids.length) DB.bundleContents[id] = [...new Set(ids)]; }
+    }
 
     const totalConsts = Object.values(maps).reduce((s, m) => s + Object.keys(m).length, 0);
     setLoadState('battlejs', 'ok', `${totalConsts} constants, ${Object.keys(DB.bundleContents).length} bundles`);
@@ -355,9 +378,12 @@ function resolveStatuses(idOrIds) {
   for (const id of ids.map(Number)) {
     if (DB.bundleContents[id]) {
       statuses.push(...expandBundle(id).map(s => ({ ...s, fromBundle: id })));
-    } else {
+    } else if (DB.statusAilments[id] || !Object.keys(DB.statusAilments).length) {
       statuses.push(lookupStatus(id));
     }
+    // Otherwise it isn't a status or a group the game has: an arg the Action Args sheet calls a
+    // status that holds a chance instead (action 170's arg7, 137's arg16 and 173's arg2 hold 100,
+    // for 100%), which used to show as "[STATUS_100]" (docs/decisions.md "Status groups").
   }
   return statuses;
 }
