@@ -383,6 +383,11 @@ A party heal that also revives (sub-action type 12, `HEAL_HP_OR_HEAL_DEATH`: `fa
 
 A heal with no attack leaves Formula blank. That's every heal-only Soul Breaks row (238) and 35 of the 42 heal-only Other rows (2026-11-17). The 7 that say "Magical" are the Battle Strikes and Spirit Attacks of Yuna, Selphie and Elarra. Before this, the parser wrote "Magical" on all of them. (A contributor's choice, accepted by the owner on 2026-11-20.)
 
+### Fixed heals (2026-12-02, a contributor's choice; not yet reviewed by the owner)
+A heal of a set amount (sub-action type 7 with `fixedValue` instead of `factor`) reads "Restores 1000 HP". When it heals someone other than the row's Target, the target follows: "restores 1000 HP to all allies", "restores 1500 HP to the lowest HP% ally". On 2026-12-02 the sheet had 34 rows with a set heal (Other, Soul Breaks, Extra and Status tabs). Of the 12 whose Target is "All allies", 11 leave the target out and 1 puts "to all allies" after a second clause. All 14 that attack an enemy and heal allies name it: 7 "to all allies", 6 "to the lowest HP% ally", 1 "to all allies in the character's row". The other 8 are Status rows with triggers and an Arcane Dyad row. The parser used to drop these heals: Flash Attack: Eiko (31543219) read "One single attack (8.00) capped at 99999", while the game, and the sheet's older row without an ID, also heal all allies for 1000 (now listed under Sheet errors).
+
+A heal inside an if/else block is written only when every branch, including an else, has the same heal (Sazh's Gourmet Treat heals in both branches). A heal in only some branches (Rikku and Yuna's Earth Guidance: Guy "if Yuna is alive", Sabin's TPMAX) is still left out rather than written as if it always happened.
+
 ### Rank of the triggering ability
 Many follow-ups of Awoken and Dual Awoken modes scale with the rank of the ability that triggered them. In the game data this is an IF / ELSE IF … / ELSE chain on `abilityCondition: { grade: { greaterEqual: N } }`, highest rank first, and the ELSE is rank 1. The sheet writes every rank's value in rank order and then "at rank 1/2/3/4/5 of the triggering ability". That's 31 Other rows on 2026-11-17, against 1 with "at triggering ability rank" and 1 with "at ability rank". So the parser writes:
 
