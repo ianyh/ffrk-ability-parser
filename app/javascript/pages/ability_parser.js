@@ -1160,6 +1160,10 @@ function parseAbility(ability, allAbilities, parsedSet) {
               sub.props.multiplier = Number(v) / 100;
             }
             break;
+          case 'fixedValue':
+            // HEAL_HP (type 7) with a set amount: "restores 1000 HP to all allies".
+            if (sub.type === 'HEAL_HP' || String(sa.type) === '7') sub.props.healFixed = Number(v);
+            break;
           case 'factorForHealHp':
             // HEAL_HP_OR_HEAL_DEATH (type 12): heals the living and revives the KO'd.
             sub.props.healFactor = Number(v);
@@ -2485,6 +2489,17 @@ function generateEffectsText(parsed) {
       segs.push(`Restores HP (${hsa.props.healFactor})${cap}`);
       if (hsa.props.reviveRate) segs.push(`removes KO [Raise: ${hsa.props.reviveRate}%]${cap}`);
     }
+    // Set amounts: "Restores 1000 HP" when it heals the row's own target, "restores 1000 HP
+    // to all allies" (or "to the lowest HP% ally") after an attack (docs/decisions.md "Fixed heals").
+    const fixedSource = exec.subActions.some(sa => sa.props.healFixed != null) ? exec.subActions : parsed.subActions;
+    const rowTarget = targetColumns(parsed).target;
+    for (const hsa of unconditional(fixedSource, sa => sa.props.healFixed != null, sa => `${sa.props.healFixed}|${sa.target}`)) {
+      const { target, autoTarget } = targetLabels(hsa.target);
+      const to = target === rowTarget ? ''
+        : /^Lowest HP% ally$/.test(autoTarget) ? ' to the lowest HP% ally'
+        : targetLabel(hsa.target);
+      segs.push(`Restores ${hsa.props.healFixed} HP${to}`);
+    }
   }
 
   // ── 1c. Level increases: "increases Hero Boost level by 1" (Master Mode Star Strikes) ──
@@ -3093,6 +3108,34 @@ function typeAndFormula(parsed) {
 }
 
 // Who a SUB_ACTION_TARGET_TYPE name (or similar) points at.
+// The sub-actions matching `pick` that run whatever the conditions: those outside any if
+// block (control statement 1 if, 2 else-if, 3 else, 4 end), and one of each that every
+// branch of a top-level block with an else has alike (by `sig`), as in Sazh's Gourmet Treat,
+// which heals in both branches. One in only some branches is left out.
+function unconditional(sas, pick, sig) {
+  const out = [];
+  let depth = 0, branches = null, hasElse = false;
+  for (const sa of sas) {
+    const raw = sa.controlTypeRaw ?? 0;
+    if (raw === 1) {
+      if (depth++ === 0) { branches = [[]]; hasElse = false; }
+    } else if ((raw === 2 || raw === 3) && depth === 1) {
+      branches.push([]);
+      if (raw === 3) hasElse = true;
+    } else if (raw === 4) {
+      if (--depth === 0 && hasElse) {
+        for (const first of branches[0]) {
+          if (branches.every(b => b.some(o => sig(o) === sig(first)))) out.push(first);
+        }
+      }
+    } else if (pick(sa)) {
+      if (depth === 0) out.push(sa);
+      else if (depth === 1) branches.at(-1).push(sa);
+    }
+  }
+  return out;
+}
+
 function targetKind(targetStr) {
   const t       = String(targetStr ?? '').replace(/:.*$/, '').toUpperCase();
   const isEnemy = t.includes('OPPONENT') || t.includes('ENEMY');
