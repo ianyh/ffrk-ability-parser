@@ -2545,6 +2545,11 @@ function generateEffectsText(parsed) {
     const activationStatuses = [
       ...parsed.statuses.map(s => ({ ...s, _target: s.target ?? 'default' })),
       ...wrappedStatuses,
+      // The wrapped ability's own arg statuses (an older soul break's attack: [ATK and MAG -50%]
+      // on the enemy, [Attach Earth] to the user).
+      // Their target is in each action's code, not its args: they're the user's, as the soul
+      // break's own are (docs/decisions.md "Statuses in an action's args").
+      ...wrapped.statuses.map(s => ({ ...s, _target: s.target ?? 'default', _partyCondition: null })),
       ...attachLvStatuses,
     ].filter(s => !isLevelTracker(s));
     const seenIds = new Set();
