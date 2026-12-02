@@ -1292,7 +1292,7 @@ function generateEffectsText(parsed) {
   // all enemies are "group" attacks, and "(x each)" is only used for more than one hit.
   // Ranged, piercing and jump come between the two, in that order: "single ranged jump attacks".
   function attackNoun(sa, hits) {
-    const kind = sa?.target === 'OPPONENT_ALIVE_ALL' ? 'group' : 'single';
+    const kind = sa?.target === 'OPPONENT_ALIVE_ALL' ? 'group' : sa?.random ? 'random' : 'single';
     const words = [kind, sa?.props?.ranged && 'ranged', sa?.props?.piercing && 'piercing', sa?.props?.jump && 'jump'].filter(Boolean);
     return `${words.join(' ')} ${hits === 1 ? 'attack' : 'attacks'}`;
   }
@@ -2417,6 +2417,13 @@ function generateEffectsText(parsed) {
     } else {
       const topAtkSAs = parsed.subActions.filter(sa => sa.props.hits != null || sa.props.multiplier != null);
       if (topAtkSAs.length) segs.push(fmtAtk(topAtkSAs[0], null, resolvePerHit(topAtkSAs[0], parsed)) + hpStr);
+      else {
+        // An attack in the action's own args, not in sub-actions (older soul breaks and the
+        // abilities they wrap: PhysicalAttackMultiAction and its kin): damageFactor is per hit,
+        // barrageNum the hits (docs/decisions.md "Attacks in an action's args").
+        const formulaAtk = formulaAttack(exec) ?? (exec !== parsed ? formulaAttack(parsed) : null);
+        if (formulaAtk) segs.push(fmtAtk(formulaAtk) + hpStr);
+      }
     }
   }
 
@@ -3114,11 +3121,25 @@ function targetColumns(parsed) {
 function multiplierColumn(parsed) {
   const exec = execAbility(parsed);
   const sa   = attackSubActions(parsed)[0];
-  if (!sa) return exec.props.multiplier != null ? exec.props.multiplier.toFixed(2) : '';
+  // An attack in the action's args: damageFactor is per hit (formulaAttack).
+  if (!sa) return exec.props.multiplier != null ? (exec.props.multiplier * (exec.props.hits ?? 1)).toFixed(2) : '';
   // sa.props.multiplier is per hit (factor/100); exec.props.multiplier is the total (damageFactor/100)
   if (sa.props.multiplier != null) return ((sa.props.hits ?? 1) * sa.props.multiplier).toFixed(2);
   if (exec.props.multiplier != null) return exec.props.multiplier.toFixed(2);
   return '';
+}
+
+// An attack an action makes from its own args (damageFactor, barrageNum), shaped like an attack
+// sub-action for fmtAtk: group when it targets every enemy, random when it picks a new target
+// for each hit (isSameTarget 0), ranged when indirect. Null when the action makes no attack.
+function formulaAttack(ab) {
+  if (ab?.props?.multiplier == null || ab.subActions.some(isAttackSubAction)) return null;
+  const group = ab.target?.range === 'ALL' && ab.target?.segment === 'OPPONENT';
+  return {
+    target: group ? 'OPPONENT_ALIVE_ALL' : '',
+    random: !group && !!ab.props.randomTarget,
+    props: { ...ab.props, ranged: ab.props.range === 'INDIRECT' },
+  };
 }
 
 // Every element the attacks hit with, NE included whenever an attack hits for NE
