@@ -336,6 +336,14 @@ function lookupStatus(id) {
   };
 }
 
+// What a HEAL_SA sub-action's ID removes: a status ("[Haste]"), or one of the
+// STATUS_AILMENTS_BUNDLE groups the sheet names in words.
+const REMOVED_GROUPS = { ESNA: 'negative effects', DISPEL: 'positive effects' };
+function removedText(id, nameOf) {
+  if (!DB.statusAilments[id] && DB.statusBundles[id]) return REMOVED_GROUPS[DB.statusBundles[id]] ?? `[${DB.statusBundles[id]}]`;
+  return `[${nameOf(lookupStatus(id))}]`;
+}
+
 function expandBundle(bundleId) {
   const contents = DB.bundleContents[bundleId] ?? [];
   return contents.map(id => lookupStatus(id));
@@ -1087,6 +1095,7 @@ function parseAbility(ability, allAbilities, parsedSet) {
         partyCondition: null,
         elements:       [],
         statuses:       [],
+        removes:        [], // HEAL_SA: the statuses (or ESNA/DISPEL groups) it removes
         props:          {},
         synchroConditions: [],
       };
@@ -1125,7 +1134,10 @@ function parseAbility(ability, allAbilities, parsedSet) {
           case 'saId':
           case 'saIds': {
             const ids = Array.isArray(v) ? v : [v];
-            sub.statuses.push(...resolveStatuses(ids.map(Number)));
+            // HEAL_SA removes them: "removes [Dual Awoken Holy Mode I (Cecil (Paladin))]" on a
+            // Dual Shift (docs/decisions.md "Removed statuses").
+            if (sub.type === 'HEAL_SA') sub.removes.push(...ids.map(Number));
+            else sub.statuses.push(...resolveStatuses(ids.map(Number)));
             break;
           }
           case 'shouldHitForcely':
@@ -2716,6 +2728,26 @@ function generateEffectsText(parsed) {
     // Clauses marked CAUSES take "causes" instead of "grants".
     if (clauses.length > 0) segs.push(clauses.map((c, i) => c.startsWith(CAUSES) ? `${i ? 'causes' : 'Causes'} ${c.slice(1)}` : `${i ? 'grants' : 'Grants'} ${c}`).join(', '));
     for (const c of causes) segs.push(`Causes ${c}`);
+  }
+
+  // ── 2a. Removed statuses (HEAL_SA) ──
+  // "removes [Dual Awoken Holy Mode I (Cecil (Paladin))]"; an ID that's a STATUS_AILMENTS_BUNDLE
+  // group rather than a status reads as the sheet writes it: ESNA "removes negative effects"
+  // (23 Soul Breaks rows), DISPEL "removes positive effects" (14) (docs/decisions.md "Removed
+  // statuses").
+  {
+    const removed = [];
+    for (const sa of new Set([...parsed.subActions, ...(exec !== parsed ? exec.subActions : [])])) {
+      for (const id of sa.removes ?? []) {
+        const text = removedText(id, statusName);
+        if (!removed.includes(text)) removed.push(text);
+      }
+    }
+    if (removed.length) {
+      const groups = removed.filter(t => !t.startsWith('[')), named = removed.filter(t => t.startsWith('['));
+      if (named.length) segs.push(`Removes ${joinWithAnd(named)}`);
+      for (const g of groups) segs.push(`Removes ${g}`);
+    }
   }
 
   // Pre-compute elements handled by section 3b (INFLICT_SA with increaseLv) so sections 3 and 3a
