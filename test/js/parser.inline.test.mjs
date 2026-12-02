@@ -47,3 +47,17 @@ test("a follow-up that only an action-226 arg1 names, and that nothing in the pa
   // Bartz's own follow-ups keep theirs.
   assert.match(html, /id="fup-tsv-31546777"|id="cfp-tsv-31546765"/);
 });
+
+test("a soul break cost reduction names its soul break from the Soul Breaks tab, in the Status tab's form", async () => {
+  // Gordon's 51726 (REDUCE_CONSUME_POINT_SHIN_OUGI_FOR_GORDON) reduces the cost of
+  // SOUL_STRIKE_ID_OF.SHIN_OUGI_OF_MISSION_TIME, 20280013, "Hour of Purpose" (and "Hour of Purpose
+  // (Engaged)") on the Soul Breaks tab. Here a Bartz ability grants it, with its Status row gone.
+  const sb = JSON.parse(fixture('bartz-casb.txt'));
+  const grant = sb.abilities.find(a => String(a.ability_id) === '31546776').sub_actions.find(s => /saIds/.test(s.arg));
+  grant.arg = grant.arg.replace(/saIds:\s*\[/, 'saIds: [51726, ');
+  const page = await loadPage('ability_parser', { sheets: s => ({ ...s, status: s.status.filter(r => String(r.ID) !== '51726') }) });
+  page.eval(`processBattleJson(${JSON.stringify(JSON.stringify(sb))})`);
+  const html = page.document.getElementById('results').innerHTML;
+  assert.match(html, /Hour of Purpose SB Cost Reduction/);
+  assert.match(html, /Reduces the soul break activation cost of Hour of Purpose by 250 Soul Break Gauge points, removed if the character hasn't \[Arcane Dyad Empowered: Gordon\]/);
+});
