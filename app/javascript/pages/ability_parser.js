@@ -54,6 +54,7 @@ const DB = {
   missingStatuses:    new Map(), // id → { id, codedName, described } seen in this parse without a Status-tab row
   soulDriveFollowUps: {},        // Soul Drive Mode name → the Effects of what it casts, from this parse's soul drive
   unknownActions:     new Set(), // action ids seen in this parse that the Action Args sheet doesn't list
+  cardEffects:        [],        // this parse's abilities with their Effects in parts (generateEffects), for --cards
   decoderError:       null,      // why the Status Decoder engine couldn't start, if it couldn't
 };
 
@@ -1306,7 +1307,32 @@ function elemDisplayName(id) {
 }
 
 // ─── Effects text generator ──────────────────────────────────────────────────
+// Who a target label's effect lands on, for the card data: "enemy", "party" or "self".
+// Null when the label doesn't say (no label).
+function bandOfTargetLabel(label) {
+  if (!label) return null;
+  if (/\benem|\bon enem/.test(label)) return 'enemy';
+  if (/\bto (the )?user\b|\bto self\b/.test(label)) return 'self';
+  return 'party';
+}
+
+// The band of the first target a clause names: for a clause that joins several
+// ("[A] to the user/[B] to all allies if …"), the card puts it where it starts.
+function firstBandInText(text) {
+  const m = /\b(?:to|on) (the user|user|self|enem\w*|all|single ally|the lowest)/.exec(String(text));
+  if (!m) return null;
+  return /^(the user|user|self)$/.test(m[1]) ? 'self' : /^enem/.test(m[1]) ? 'enemy' : 'party';
+}
+
 function generateEffectsText(parsed) {
+  return generateEffects(parsed).text;
+}
+
+// The Effects text, and the same text in parts for the card data: one part per segment
+// (per clause where one segment joins several), each with the band it lands on ("enemy",
+// "party", "self", or "unknown") and attack: true on attacks. The text is unchanged by
+// the parts: they're recorded beside it.
+function generateEffects(parsed) {
 
   // ── Shared utilities ──
 
@@ -1565,6 +1591,10 @@ function generateEffectsText(parsed) {
   // ── Main logic ──
 
   const segs = [];
+  // Card data: segParts[i] is segs[i]'s parts. A part without text takes the segment's.
+  const segParts = [];
+  const pushSeg = (text, band, extra) => { segs.push(text); segParts.push([{ band: band ?? 'unknown', ...extra }]); };
+  const pushParts = (text, parts) => { segs.push(text); segParts.push(parts.map(pt => ({ ...pt, band: pt.band ?? 'unknown' }))); };
 
   const wrappedLabels = new Set(['arg1', '_getFirstAbilityId', 'wrappedAbilityId', 'abilityId', 'defaultAbility', 'defaultAbilityId', 'burstAbilityArgs', 'crystalForceAbilityId']);
   const wrapped  = parsed.subAbilities.find(s => wrappedLabels.has(s._label));
@@ -1760,7 +1790,7 @@ function generateEffectsText(parsed) {
     // enemy if the target's Lightning weakness level is 0-4"). Labels without pieces (use
     // chains) only take branches that grant the same.
     const result = (ordered, label, parts) => {
-      const base = { hits: ordered.map(hitsOf), caps: ordered.map(atkCap), atk: elseAtk, perHit: perHit[0], label: parts ? `${label[0]}${parts.join('/')}${label[1]}` : label, grants: [] };
+      const base = { hits: ordered.map(hitsOf), caps: ordered.map(atkCap), atk: elseAtk, perHit: perHit[0], label: parts ? `${label[0]}${parts.join('/')}${label[1]}` : label, grants: [], grantBands: [] };
       if (sameGrants) return base;
       const all = ordered.map(grantsOf);
       const shared = all.some(byT => [...byT].some(([t, sts]) => sts.some(st => all.every(o => (o.get(t) ?? []).some(x => (x.id ?? x) === (st.id ?? st))))));
@@ -1770,6 +1800,7 @@ function generateEffectsText(parsed) {
           const names = joinWithAnd(sts.map(st => `[${statusName(st)}]`));
           const when = ` ${label[0]}${parts[k]}${label[1]}`;
           base.grants.push(t.includes('enem') ? `Causes ${names}${t.replace(' to ', ' on ')}${when}` : `Grants ${names}${t}${when}`);
+          base.grantBands.push(t.includes('enem') ? 'enemy' : bandOfTargetLabel(t));
         }
       });
       return base;
@@ -2335,7 +2366,7 @@ function generateEffectsText(parsed) {
     const hits = lower.props.hits ?? higher.props.hits ?? 1;
     const [capLow, capHigh] = [atkCap(lower), atkCap(higher)];
     const capStr = capLow !== capHigh ? ` capped at ${capLow}/${capHigh}` : (capLow !== 9999 ? ` capped at ${capLow}` : '');
-    segs.push(`${hitsWord(hits)} ${attackNoun(lower, hits)}${perHitText(hits, `${resolvePerHit(lower, exec).toFixed(2)} or ${resolvePerHit(higher, exec).toFixed(2)}`)}${capStr} based on ${statLabel}${hpStr}`);
+    pushSeg(`${hitsWord(hits)} ${attackNoun(lower, hits)}${perHitText(hits, `${resolvePerHit(lower, exec).toFixed(2)} or ${resolvePerHit(higher, exec).toFixed(2)}`)}${capStr} based on ${statLabel}${hpStr}`, 'enemy', { attack: true });
 
   } else if (nestedCondAtk) {
     // Nested conditional: outer stat comparison (atk<mnd) with inner use-count IF in both branches.
@@ -2368,7 +2399,7 @@ function generateEffectsText(parsed) {
     const capStr    = boostCap !== baseCap ? ` capped at ${baseCap}/${boostCap}` : (baseCap !== 9999 ? ` capped at ${baseCap}` : '');
     const afterStr  = usageLabel ? ` after ${usageLabel.elseLabel}/${usageLabel.ifLabel} uses` : '';
     const basedStr  = statLabel  ? ` based on ${statLabel}` : '';
-    segs.push(`${hitsWord(hits)} ${atkWord}${perHitStr}${capStr}${afterStr}${basedStr}${hpStr}`);
+    pushSeg(`${hitsWord(hits)} ${atkWord}${perHitStr}${capStr}${afterStr}${basedStr}${hpStr}`, 'enemy', { attack: true });
 
   } else if (condAtk) {
     // Simple two-branch (or multi-branch) conditional: factor/cap difference, or element difference (same factor)
@@ -2410,12 +2441,12 @@ function generateEffectsText(parsed) {
       const most = Math.max(...hitTiers.hits);
       const sameHits = new Set(hitTiers.hits).size === 1;
       const caps = new Set(hitTiers.caps).size > 1 ? ` capped at ${hitTiers.caps.join('/')}` : hitTiers.caps[0] !== 9999 ? ` capped at ${hitTiers.caps[0]}` : '';
-      segs.push(`${sameHits ? hitsWord(most) : hitTiers.hits.join('/')} ${attackNoun(hitTiers.atk, most)}${perHitText(most, hitTiers.perHit.toFixed(2))}${caps} ${hitTiers.label}${hpStr}`);
-      segs.push(...hitTiers.grants);
+      pushSeg(`${sameHits ? hitsWord(most) : hitTiers.hits.join('/')} ${attackNoun(hitTiers.atk, most)}${perHitText(most, hitTiers.perHit.toFixed(2))}${caps} ${hitTiers.label}${hpStr}`, 'enemy', { attack: true });
+      hitTiers.grants.forEach((g, k) => pushSeg(g, hitTiers.grantBands[k]));
     } else if (rankPerHit?.every(f => f != null)) {
       const caps = rankAtks.map(atkCap);
       const capStr = new Set(caps).size > 1 ? ` capped at ${caps.join('/')}` : (caps[0] !== 9999 ? ` capped at ${caps[0]}` : '');
-      segs.push(`${hitsWord(hits)} ${atkWord}${perHitText(hits, rankPerHit.map(f => f.toFixed(2)).join('/'))}${capStr} ${rankLabel(rankChain.tiers)}${hpStr}`);
+      pushSeg(`${hitsWord(hits)} ${atkWord}${perHitText(hits, rankPerHit.map(f => f.toFixed(2)).join('/'))}${capStr} ${rankLabel(rankChain.tiers)}${hpStr}`, 'enemy', { attack: true });
     } else if (enLabel && sameFactors && elemsDiffer) {
       // "One Fire/NE or Ice/NE or Lightning/NE single attack (34.60 each) capped at 199,999 based on EnFire or EnIce"
       const fmtEL      = sa => sa?.elements?.map(fmtElement).filter(Boolean).join('/') || 'NE';
@@ -2425,7 +2456,7 @@ function generateEffectsText(parsed) {
       const allEnLabels = [enLabel.label,
         ...elseIfAtks.map(ei => parseEnElementLabel(ei.conditionArg)?.label).filter(Boolean)];
       const capStr = baseCap !== 9999 ? ` capped at ${baseCap}` : '';
-      segs.push(`${hitsWord(hits)} ${elemStrs.join(' or ')} ${atkWord}${perHitStr}${capStr} based on ${allEnLabels.join(' or ')}${hpStr}`);
+      pushSeg(`${hitsWord(hits)} ${elemStrs.join(' or ')} ${atkWord}${perHitStr}${capStr} based on ${allEnLabels.join(' or ')}${hpStr}`, 'enemy', { attack: true });
     } else {
       const perHitStr = boostPerHit != null && basePerHit != null
         ? perHitText(hits, `${basePerHit.toFixed(2)} or ${boostPerHit.toFixed(2)}`)
@@ -2435,7 +2466,7 @@ function generateEffectsText(parsed) {
         : (baseCap !== 9999 ? ` capped at ${baseCap}` : '');
       const afterStr  = condLabel ? ` after ${condLabel.elseLabel}/${condLabel.ifLabel} uses` : '';
       const basedStr  = statLabel ? ` based on ${statLabel}` : (enLabel ? ` based on ${enLabel.label}` : '');
-      segs.push(`${hitsWord(hits)} ${atkWord}${perHitStr}${capStr}${afterStr}${basedStr}${hpStr}`);
+      pushSeg(`${hitsWord(hits)} ${atkWord}${perHitStr}${capStr}${afterStr}${basedStr}${hpStr}`, 'enemy', { attack: true });
     }
 
   } else {
@@ -2443,16 +2474,16 @@ function generateEffectsText(parsed) {
     if (atkSAs.length > 0) {
       const main    = atkSAs[0];
       const condCap = atkSAs.some(sa => sa !== main && sa.props.damageCapBoost && !main.props.damageCapBoost);
-      segs.push(fmtAtk(main, condCap ? 'cap raised at max level' : null, resolvePerHit(main, exec)) + hpStr);
+      pushSeg(fmtAtk(main, condCap ? 'cap raised at max level' : null, resolvePerHit(main, exec)) + hpStr, 'enemy', { attack: true });
     } else {
       const topAtkSAs = parsed.subActions.filter(sa => sa.props.hits != null || sa.props.multiplier != null);
-      if (topAtkSAs.length) segs.push(fmtAtk(topAtkSAs[0], null, resolvePerHit(topAtkSAs[0], parsed)) + hpStr);
+      if (topAtkSAs.length) pushSeg(fmtAtk(topAtkSAs[0], null, resolvePerHit(topAtkSAs[0], parsed)) + hpStr, 'enemy', { attack: true });
       else {
         // An attack in the action's own args, not in sub-actions (older soul breaks and the
         // abilities they wrap: PhysicalAttackMultiAction and its kin): damageFactor is per hit,
         // barrageNum the hits (docs/decisions.md "Attacks in an action's args").
         const formulaAtk = formulaAttack(exec) ?? (exec !== parsed ? formulaAttack(parsed) : null);
-        if (formulaAtk) segs.push(fmtAtk(formulaAtk) + hpStr);
+        if (formulaAtk) pushSeg(fmtAtk(formulaAtk) + hpStr, 'enemy', { attack: true });
       }
     }
   }
@@ -2460,7 +2491,7 @@ function generateEffectsText(parsed) {
   // ── 1a. Chain: after the attack (LBC), or first when there is none (CSB) ──
   {
     const chain = chainClause(parsed.chain);
-    if (chain) segs.push(chain);
+    if (chain) pushSeg(chain, 'party');
   }
 
   // ── 1b. HEAL_HP sub-actions ──
@@ -2475,19 +2506,21 @@ function generateEffectsText(parsed) {
     // (10/15/25/35/45) at rank 1/2/3/4/5 of the triggering ability". A chain repeated in
     // both branches of another condition (Aria's Tears of the Priestess) is written once.
     const healSource = healSAs.length > 0 ? exec.subActions : parsed.subActions;
-    const rankHealed = new Set(), rankHealTexts = new Set();
+    const rowBand = (() => { const t = targetColumns(parsed).target; return t === 'Self' ? 'self' : /enem/i.test(t) ? 'enemy' : 'party'; })();
+    const healBand = sa => bandOfTargetLabel(targetLabel(sa.target)) ?? (rowBand === 'enemy' ? 'self' : rowBand);
+    const rankHealed = new Set(), rankHealTexts = new Map();
     for (const chain of rankChains(healSource)) {
       const heals = chain.tiers.map(t => t.sas.filter(sa => sa.props.healFactor != null));
       if (!heals.every(h => h.length === 1) || heals.some(h => h[0].props.reviveRate || h[0].props.damageCapBoost)) continue;
       heals.forEach(h => rankHealed.add(h[0]));
-      rankHealTexts.add(`Restores HP (${heals.map(h => h[0].props.healFactor).join('/')}) ${rankLabel(chain.tiers)}`);
+      rankHealTexts.set(`Restores HP (${heals.map(h => h[0].props.healFactor).join('/')}) ${rankLabel(chain.tiers)}`, healBand(heals[0][0]));
     }
-    for (const text of rankHealTexts) segs.push(text);
+    for (const [text, band] of rankHealTexts) pushSeg(text, band);
     for (const hsa of effectiveHealSAs) {
       if (rankHealed.has(hsa)) continue;
       const cap = hsa.props.damageCapBoost ? ` capped at ${9999 + hsa.props.damageCapBoost}` : '';
-      segs.push(`Restores HP (${hsa.props.healFactor})${cap}`);
-      if (hsa.props.reviveRate) segs.push(`removes KO [Raise: ${hsa.props.reviveRate}%]${cap}`);
+      pushSeg(`Restores HP (${hsa.props.healFactor})${cap}`, healBand(hsa));
+      if (hsa.props.reviveRate) pushSeg(`removes KO [Raise: ${hsa.props.reviveRate}%]${cap}`, healBand(hsa));
     }
     // Set amounts: "Restores 1000 HP" when it heals the row's own target, "restores 1000 HP
     // to all allies" (or "to the lowest HP% ally") after an attack (docs/decisions.md "Fixed heals").
@@ -2498,7 +2531,7 @@ function generateEffectsText(parsed) {
       const to = target === rowTarget ? ''
         : /^Lowest HP% ally$/.test(autoTarget) ? ' to the lowest HP% ally'
         : targetLabel(hsa.target);
-      segs.push(`Restores ${hsa.props.healFixed} HP${to}`);
+      pushSeg(`Restores ${hsa.props.healFixed} HP${to}`, healBand(hsa));
     }
   }
 
@@ -2524,7 +2557,7 @@ function generateEffectsText(parsed) {
     if (raw === 4) { blocks.pop(); continue; }
     const level = sa.levelIncrease;
     const name = level && LEVEL_KEY_NAMES[level.key];
-    if (name) segs.push(`increases ${name} level by ${level.by}`);
+    if (name) pushSeg(`increases ${name} level by ${level.by}`, 'self');
     else if (level?.status) {
       const block = blocks.find(b => userHas(b.cond));
       modeLevels.push({ name: statusName(level.status), by: level.by, has: block && userHas(block.cond), inElse: block?.inElse });
@@ -2612,13 +2645,13 @@ function generateEffectsText(parsed) {
       }
       for (const group of byTargetUnc.values()) {
         const tLabel = targetLabel(group[0]._target);
-        if (group[0]._basedOn) { segs.push(`Grants ${group[0]._text}${tLabel} based on ${group[0]._basedOn}`); continue; }
-        if (group[0]._clause) { segs.push(`${group[0]._clause.verb} ${group[0]._clause.text}`); continue; }
+        if (group[0]._basedOn) { pushSeg(`Grants ${group[0]._text}${tLabel} based on ${group[0]._basedOn}`, bandOfTargetLabel(tLabel)); continue; }
+        if (group[0]._clause) { pushSeg(`${group[0]._clause.verb} ${group[0]._clause.text}`, group[0]._clause.verb === 'Causes' ? 'enemy' : firstBandInText(group[0]._clause.text) ?? bandOfTargetLabel(tLabel)); continue; }
         const statusStr = joinWithAnd(group.map(s => `[${statusName(s)}]`));
         if (tLabel.includes('enem')) {
-          segs.push(`Causes ${statusStr}${tLabel.replace(' to ', ' on ')}`);
+          pushSeg(`Causes ${statusStr}${tLabel.replace(' to ', ' on ')}`, 'enemy');
         } else {
-          segs.push(`Grants ${statusStr}${tLabel}`);
+          pushSeg(`Grants ${statusStr}${tLabel}`, bandOfTargetLabel(tLabel));
         }
       }
 
@@ -2634,14 +2667,15 @@ function generateEffectsText(parsed) {
       }
       for (const [, { cond, byTarget: bt }] of byCondition) {
         const condSuffix = ' ' + formatPartyCondition(cond);
-        const enemyParts = [], allyParts = [];
+        const enemyParts = [], allyParts = [], allyBands = [];
         for (const [tLabel, group] of bt) {
           const statusStr = joinWithAnd(group.map(s => `[${statusName(s)}]`));
           if (tLabel.includes('enem')) enemyParts.push(`${statusStr}${tLabel.replace(' to ', ' on ')}`);
-          else                         allyParts.push(`${statusStr}${tLabel}`);
+          else                         { allyParts.push(`${statusStr}${tLabel}`); allyBands.push(bandOfTargetLabel(tLabel)); }
         }
-        if (enemyParts.length) segs.push(`Causes ${enemyParts.join('/')}${condSuffix}`);
-        if (allyParts.length)  segs.push(`Grants ${allyParts.join('/')}${condSuffix}`);
+        if (enemyParts.length) pushSeg(`Causes ${enemyParts.join('/')}${condSuffix}`, 'enemy');
+        if (allyParts.length)  pushParts(`Grants ${allyParts.join('/')}${condSuffix}`,
+          allyParts.map((pt, k) => ({ band: allyBands[k], text: `Grants ${pt}${condSuffix}` })));
       }
     }
   } else {
@@ -2678,7 +2712,7 @@ function generateEffectsText(parsed) {
     // A branch's [Increase Status Level] only moves a counter: it isn't a grant to list, and a
     // branch with nothing else leaves the chain to the IF/ELSE wording.
     const isCounterStep = s => /^(Increase|Decrease) Status Level$/.test(statusName(s));
-    let rankClause = null;
+    let rankClause = null, rankBand = null;
     const byUses = condStat && rankOf(condStat.conditionArg) == null && useCounterOf(condStat.conditionArg) != null;
     if (condStat && (rankOf(condStat.conditionArg) != null || byUses)) {
       const chain = (byUses ? useChains : rankChains)(exec.subActions).find(c => exec.subActions[c.start].conditionArg === condStat.conditionArg);
@@ -2697,6 +2731,7 @@ function generateEffectsText(parsed) {
         const uses = one && byUses ? useSequence(chain, exec.subActions, tier => differOf(tier).s.id) : null;
         if (one && (!byUses || uses)) {
           const t = [...targets][0];
+          rankBand = t.includes('enem') ? 'enemy' : bandOfTargetLabel(t);
           if (byUses) {
             const names = rankNames(uses.steps.map(tier => statusName(differOf(tier).s)));
             rankClause = t.includes('enem') ? `${CAUSES}${names}${t.replace(' to ', ' on ')} ${uses.label}` : `${names}${t} ${uses.label}`;
@@ -2719,11 +2754,16 @@ function generateEffectsText(parsed) {
       if (!byTarget.get(tLabel).some(x => x.id === s.id)) byTarget.get(tLabel).push(s);
     }
     const clauses = [], causes = [];
+    const clauseBands = [];   // card data: clauses[i] lands on clauseBands[i]
+    const clause = (text, band) => { clauses.push(text); clauseBands.push(band); };
     for (const [tLabel, statuses] of byTarget) {
-      if (statuses.length > 0) clauses.push(joinWithAnd(statuses.map(s => `[${statusName(s)}]`)) + tLabel);
+      if (statuses.length > 0) clause(joinWithAnd(statuses.map(s => `[${statusName(s)}]`)) + tLabel, bandOfTargetLabel(tLabel));
     }
     // A rank clause comes first; one by uses stays where the IF block's clause goes.
-    if (rankClause) byUses ? clauses.push(rankClause) : clauses.unshift(rankClause);
+    if (rankClause) {
+      if (byUses) clause(rankClause, rankBand);
+      else { clauses.unshift(rankClause); clauseBands.unshift(rankBand); }
+    }
     if (condStat) {
       const statLabel      = parseStatComparisonLabel(condStat.conditionArg)
                              ?? parseEnElementLabel(condStat.conditionArg)?.label;
@@ -2733,7 +2773,7 @@ function generateEffectsText(parsed) {
       if (partyClause?.verb === 'Causes') {
         causes.push(partyClause.text);
       } else if (partyClause) {
-        clauses.push(partyClause.text);
+        clause(partyClause.text, firstBandInText(partyClause.text));
       } else if (condStat.hasElse) {
         const tLabel  = targetLabel(condStat.ifTarget) || targetLabel(condStat.elseTarget);
         const elseStr = condStat.elseStatuses.filter(s => !isLevelTracker(s)).map(s => `[${statusName(s)}]`).join(', ');
@@ -2750,13 +2790,13 @@ function generateEffectsText(parsed) {
           // they're caused, as the sheet's Toxic Break and Roaring Faris rows have them.
           const [first, second] = alternation.ifFirst ? [ifStr, elseStr] : [elseStr, ifStr];
           const onEnemies = tLabel.includes('enem');
-          clauses.push(`${onEnemies ? CAUSES : ''}${first} and ${second}${onEnemies ? tLabel.replace(' to ', ' on ') : tLabel} on alternating uses, starting with ${first}`);
+          clause(`${onEnemies ? CAUSES : ''}${first} and ${second}${onEnemies ? tLabel.replace(' to ', ' on ') : tLabel} on alternating uses, starting with ${first}`, onEnemies ? 'enemy' : bandOfTargetLabel(tLabel));
         } else if (elemBuffLabel) {
           // "grants [X] to all allies if 30%+ Lightning Elemental Buff, grants [Y] to all allies if not"
           const parts = [];
           if (ifStr)   parts.push(`${ifStr}${tLabel} if ${elemBuffLabel.label}`);
           if (elseStr) parts.push(`${elseStr}${tLabel} if not`);
-          if (parts.length) clauses.push(parts.join(', grants '));
+          if (parts.length) clause(parts.join(', grants '), bandOfTargetLabel(tLabel));
         } else if (critLabel) {
           // Gold first, each branch with its own target: "grants [X] to the user if the user
           // has 100% critical rate, grants [Y] to all allies if not" (Rikku's Blue goes to all allies).
@@ -2764,7 +2804,7 @@ function generateEffectsText(parsed) {
           const parts = [];
           if (ifStr)   parts.push(`${ifStr}${ifT} if ${critLabel}`);
           if (elseStr) parts.push(`${elseStr}${elseT} if not`);
-          if (parts.length) clauses.push(parts.join(', grants '));
+          if (parts.length) clause(parts.join(', grants '), bandOfTargetLabel(ifStr ? ifT : elseT));
         } else {
           // Two-sided: "grants [Y] or [X] to the user". On a stat comparison the ELSE branch
           // comes first, then "based on ATK or MAG", as for a wrapped ability's
@@ -2773,10 +2813,10 @@ function generateEffectsText(parsed) {
           const ifT = targetLabel(condStat.ifTarget), elseT = targetLabel(condStat.elseTarget);
           if (stat && ifStr && elseStr && ifT !== elseT) {
             // Branches to different targets each keep theirs: "[Y] to all allies or [X] to the user".
-            clauses.push(`${elseStr}${elseT} or ${ifStr}${ifT} based on ${statsInOrder(condStat.conditionArg)}`);
+            clause(`${elseStr}${elseT} or ${ifStr}${ifT} based on ${statsInOrder(condStat.conditionArg)}`, bandOfTargetLabel(elseT));
           } else {
             const parts = (stat ? [elseStr, ifStr] : [ifStr, elseStr]).filter(Boolean);
-            if (parts.length) clauses.push(parts.join(' or ') + tLabel + (stat ? ` based on ${statsInOrder(condStat.conditionArg)}` : statLabel ? ` based on ${statLabel}` : ''));
+            if (parts.length) clause(parts.join(' or ') + tLabel + (stat ? ` based on ${statsInOrder(condStat.conditionArg)}` : statLabel ? ` based on ${statLabel}` : ''), bandOfTargetLabel(tLabel));
           }
         }
       } else {
@@ -2786,8 +2826,8 @@ function generateEffectsText(parsed) {
         const when = useCount != null ? ` after ${useCount} uses` : statLabel ? ` if ${statLabel}` : '';
         // A status on enemies is caused: "causes [Blind] on enemy".
         // A status on enemies is caused, in its place among the clauses: "causes [Blind] on enemy".
-        if (ifStr && tLabel.includes('enem')) clauses.push(`${CAUSES}${ifStr}${tLabel.replace(' to ', ' on ')}${when}`);
-        else if (ifStr) clauses.push(ifStr + tLabel + when);
+        if (ifStr && tLabel.includes('enem')) clause(`${CAUSES}${ifStr}${tLabel.replace(' to ', ' on ')}${when}`, 'enemy');
+        else if (ifStr) clause(ifStr + tLabel + when, bandOfTargetLabel(tLabel));
         // TACTICAL_AWAKE weapon skill: if the condition is an element infusion check without ELSE,
         // battle.js implies the else branch grants "Attach <elements> <level> with Stacking" to user.
         if (DB.soulStrikeCategories[parsed.soulStrikeCategory] === 'TACTICAL_AWAKE') {
@@ -2799,14 +2839,17 @@ function generateEffectsText(parsed) {
             const level = lvlM ? parseInt(lvlM[1]) : 2;
             const lvlStr = level >= 2 ? ` ${level}` : '';
             const tags = ids.map(id => { const n = DB.elementTypes[Number(id)]; const name = n ? fmtElement(n) : `Element${id}`; return `[Attach ${name}${lvlStr} with Stacking]`; });
-            clauses.push(`${tags.join('/')} to user if not`);
+            clause(`${tags.join('/')} to user if not`, 'self');
           }
         }
       }
     }
     // Clauses marked CAUSES take "causes" instead of "grants".
-    if (clauses.length > 0) segs.push(clauses.map((c, i) => c.startsWith(CAUSES) ? `${i ? 'causes' : 'Causes'} ${c.slice(1)}` : `${i ? 'grants' : 'Grants'} ${c}`).join(', '));
-    for (const c of causes) segs.push(`Causes ${c}`);
+    if (clauses.length > 0) {
+      const worded = clauses.map((c, i) => c.startsWith(CAUSES) ? `${i ? 'causes' : 'Causes'} ${c.slice(1)}` : `${i ? 'grants' : 'Grants'} ${c}`);
+      pushParts(worded.join(', '), worded.map((text, i) => ({ band: clauseBands[i], text })));
+    }
+    for (const c of causes) pushSeg(`Causes ${c}`, 'enemy');
   }
 
   // ── 2a. Removed statuses (HEAL_SA) ──
@@ -2815,17 +2858,19 @@ function generateEffectsText(parsed) {
   // (23 Soul Breaks rows), DISPEL "removes positive effects" (14) (docs/decisions.md "Removed
   // statuses").
   {
-    const removed = [];
+    const removed = [], removedBand = new Map();
+    const rowT = targetColumns(parsed).target;
     for (const sa of new Set([...parsed.subActions, ...(exec !== parsed ? exec.subActions : [])])) {
       for (const id of sa.removes ?? []) {
         const text = removedText(id, statusName);
         if (!removed.includes(text)) removed.push(text);
+        if (!removedBand.has(text)) removedBand.set(text, bandOfTargetLabel(targetLabel(sa.target)) ?? (rowT === 'Self' ? 'self' : /enem/i.test(rowT) ? 'enemy' : 'party'));
       }
     }
     if (removed.length) {
       const groups = removed.filter(t => !t.startsWith('[')), named = removed.filter(t => t.startsWith('['));
-      if (named.length) segs.push(`Removes ${joinWithAnd(named)}`);
-      for (const g of groups) segs.push(`Removes ${g}`);
+      if (named.length) pushSeg(`Removes ${joinWithAnd(named)}`, removedBand.get(named[0]));
+      for (const g of groups) pushSeg(`Removes ${g}`, removedBand.get(g));
     }
   }
 
@@ -2857,12 +2902,12 @@ function generateEffectsText(parsed) {
     if (filteredElems.length > 0) {
       const statusTags = filteredElems.map(id => `[${aeStatusName(id)}]`);
       if (filteredElems.length === 1) {
-        segs.push(`Grants ${statusTags[0]}`);
+        pushSeg(`Grants ${statusTags[0]}`, 'self');
       } else {
         const elemLabels = filteredElems
           .map(id => DB.elementTypes[id] ? fmtElement(DB.elementTypes[id]) : `ELEMENT_${id}`)
           .join('/');
-        segs.push(`Grants ${statusTags.join('/')} if entry damage was ${elemLabels}`);
+        pushSeg(`Grants ${statusTags.join('/')} if entry damage was ${elemLabels}`, 'self');
       }
     }
   }
@@ -2878,7 +2923,7 @@ function generateEffectsText(parsed) {
       const elemTags = sa.elements.filter(e => e && e !== 'NE' && !ebmAttachElems.has(e)).map(e => `[Attach ${e}${stackStr}]`);
       if (elemTags.length) {
         const key = elemTags.join('/');
-        if (!attachStrsSeen.has(key)) { attachStrsSeen.add(key); segs.push(`Grants ${key}`); }
+        if (!attachStrsSeen.has(key)) { attachStrsSeen.add(key); pushSeg(`Grants ${key}`, 'self'); }
       }
     }
   }
@@ -2901,7 +2946,7 @@ function generateEffectsText(parsed) {
       const condition = personalNames.length > 0
         ? personalNames.join(' or ') + ' is equipped'
         : 'a hero ability is equipped';
-      segs.push(`Immediately casts [${crushName}] if ${condition}`);
+      pushSeg(`Immediately casts [${crushName}] if ${condition}`, 'enemy', { attack: true });
     }
   }
 
@@ -2911,14 +2956,22 @@ function generateEffectsText(parsed) {
   // ── 5. Commands — parsed but not included in SB tab effects ──
   // (Commands belong in their own tab; excluded here intentionally.)
 
-  segs.push(...modeLevelSegs);
+  for (const m of modeLevelSegs) pushSeg(m, 'party');
 
   // One sentence, as in the sheet: "…capped at 19999, grants [X] to the user" — later
   // segments start lower-case when they open with a verb, and there is no final period
   // (docs/decisions.md "Effects punctuation").
   const SEGMENT_VERBS = /^(Activates|Grants|Causes|Removes|Heals|Restores|Damages|Dispels|Cures|Revives|Sets|Inflicts|Deals|Increases|Reduces|Immediately|Chases|Resets|Fills|Recovers|Reveals)\b/;
   const sentence = segs.map((seg, i) => (i > 0 && SEGMENT_VERBS.test(seg) ? seg.charAt(0).toLowerCase() + seg.slice(1) : seg));
-  return segs.length ? collapsePrismatic(sentence.join(', ')) : '(No effects detected)';
+  // A part whose target the text doesn't name lands where the row's target is, marked guessed.
+  const rowTarget = segParts.some(ps => ps.some(pt => pt.band === 'unknown')) ? targetColumns(parsed).target : null;
+  const rowBand = rowTarget === 'Self' ? 'self' : /enem/i.test(rowTarget ?? '') ? 'enemy' : 'party';
+  const parts = segParts.flatMap((ps, i) => ps.map(pt => ({
+    ...pt,
+    ...(pt.band === 'unknown' ? { band: rowBand, guessed: true } : {}),
+    text: collapsePrismatic(pt.text ?? sentence[i]),
+  })));
+  return { text: segs.length ? collapsePrismatic(sentence.join(', ')) : '(No effects detected)', parts };
 }
 
 // The same status for all nine elements is one "Prismatic" status, as the sheet writes it:
@@ -3748,7 +3801,34 @@ function renderAbility(parsed, depth, ctx) {
   // Effects comparison block
   const sheetEffects  = sb?.['Effects'] ?? other?.['Effects'] ?? null;
   const sheetElement  = sb?.['Element'] ?? other?.['Element'] ?? null;
-  const genText = generateEffectsText(parsed);
+  const { text: genText, parts: genParts } = generateEffects(parsed);
+  // Card data: every rendered ability's effects in parts, for scripts/batch_parse.mjs --cards.
+  DB.cardEffects.push({
+    abilityId: String(parsed.abilityId),
+    name: sb?.['Name'] ?? other?.['Name'] ?? lookupHeroAbility(parsed.abilityId)?.['Name'] ?? parsed.name,
+    nameJp: parsed.name,   // the game's own name
+    // A hero ability's upgraded form (the game's name ends in 改, as Zenith modes' do): the
+    // Hero Abilities row whose Name (JP) is the rest. Its sheet name isn't derived here.
+    upgradeOf: (() => {
+      const base = /^(.+)改$/.exec(parsed.name ?? '')?.[1];
+      const row = base && Object.values(DB.heroAbilitiesMap).find(r => r['Name (JP)'] === base);
+      return row ? { id: String(row['ID']), name: row['Name'] } : null;
+    })(),
+    sheet: sb ? 'soulBreak' : other ? 'other' : lookupHeroAbility(parsed.abilityId) ? 'heroAbility' : null,
+    // An upgraded ability that takes another's place (a Zenith "+" hero ability): which one.
+    replaces: parsed.replacePersonalAbilityId ? {
+      id: String(parsed.replacePersonalAbilityId),
+      name: (DB.soulBreaksMap[parsed.replacePersonalAbilityId] ?? lookupHeroAbility(parsed.replacePersonalAbilityId))?.['Name'] ?? null,
+    } : null,
+    depth,
+    // Where it sits in its soul break: the sheet row it's listed as ("Weapon Skill", "Dual
+    // Shift", "Crystal Force I"/"II"), and the game's name for the link (_label).
+    slot: relations.secondRowParent[parseInt(parsed.abilityId)]?.suffix
+      ?? (relations.cfParent[parsed.abilityId] ? `Crystal Force ${relations.cfParent[parsed.abilityId].number}` : null),
+    link: parsed._label ?? null,
+    text: genText,
+    parts: genParts,
+  });
   html += `<div class="effects-block">`;
   html += `<div class="effects-gen"><span class="effects-label">Generated:</span>${genText}</div>`;
   if (sheetEffects) {
@@ -4239,6 +4319,7 @@ function processBattleJson(jsonText) {
   DB.missingStatuses = new Map();
   DB.soulDriveFollowUps = {};
   DB.unknownActions = new Set();
+  DB.cardEffects = [];
   let json;
   try {
     json = JSON.parse(jsonText);

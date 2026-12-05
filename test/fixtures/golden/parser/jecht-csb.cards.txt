@@ -1,0 +1,7 @@
+22090041	party		Activates Sharpshooter Chain (max 150, field +50%)
+22090041	party		grants [ATK +50% (25s)] and [Quick Cast 1] to all allies
+22090041	self		grants [Linked Assist Mode: Sharpshooter] and [Instant Cast 1] to the user
+30151001	enemy	attack	One single attack (1.00)
+31547296	party		Grants [ATK +50% (25s)] and [Quick Cast 1] to all allies
+31547296	self		grants [Linked Assist Mode: Sharpshooter] and [Instant Cast 1] to the user
+31547289	enemy		Grants [Imperil Prismatic 10% (15s)] to enemies

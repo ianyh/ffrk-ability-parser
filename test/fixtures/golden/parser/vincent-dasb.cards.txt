@@ -1,0 +1,8 @@
+22170021	enemy	attack	Seven single ranged attacks (0.90 or 3.05 each) capped at 19999 based on ATK and MAG
+22170021	self		grants [ATK and MND +50% (25s)] or [MAG and MND +50% (25s)] to the user based on ATK or MAG
+22170021	self		grants [Attach Fire with Stacking], [Damage Cap +10000], [Dual Awoken Fire Mode I (Vincent)] and [Fire Resonance +5% Boost] to the user
+30151001	enemy	attack	One single attack (1.00)
+22170022	self		Grants [Instant ATB 1] and [Dual Awoken Fire Mode II (Vincent)] to the user
+31542012	self		Grants [Chaos Form MAG Boost] or [Chaos Form ATK Boost] to the user based on ATK or MAG
+31542011	enemy	attack	Seven single ranged attacks (0.90 or 3.05 each) capped at 19999 based on ATK and MAG
+31542011	self		Grants [Attach Fire with Stacking], [Damage Cap +10000], [Dual Awoken Fire Mode I (Vincent)] and [Fire Resonance +5% Boost] to the user

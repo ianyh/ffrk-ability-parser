@@ -1,0 +1,13 @@
+20900014	enemy		Causes [ATK, DEF, MAG, RES and MND -50% (25s)] on enemies
+20900014	party		grants [ATK, MAG and MND +30% (25s)] and [Quick Cast] to all allies
+20900014	self		grants [Dual Awoken Rhapsody Mode I (Mog)] to the user
+20900014	party		grants [VI Resonance +3% Boost] to all VI allies
+30151001	enemy	attack	One single attack (1.00)
+30900011	self		Grants [Soulbreak Hone Stat Boon 1 (25s)] to the user
+20900015	self		Grants [Instant ATB 1] and [Dual Awoken Rhapsody Mode II (Mog)] to the user
+31543782	enemy		Causes [ATK and MAG -50% (8s)] and [DEF and RES -50% (8s)] on enemies on alternating uses, starting with [ATK and MAG -50% (8s)]
+31543781	party		Grants [HP Stock (3000)] and [Instant Cast 1] to all allies
+31543792	enemy		Grants [ATK, DEF, MAG, RES and MND -50% (25s)] to enemies
+31543792	party		grants [ATK, MAG and MND +30% (25s)] and [Quick Cast] to all allies
+31543792	self		grants [Dual Awoken Rhapsody Mode I (Mog)] to the user
+31543792	party		grants [VI Resonance +3% Boost] to all VI allies

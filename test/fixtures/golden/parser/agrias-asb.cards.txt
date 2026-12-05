@@ -1,0 +1,4 @@
+22150018	enemy	attack	Five single attacks (0.80 each)
+22150018	self		grants [Accel Mode], [Damage Cap +10000], [Accel Mode: Agrias] and [Instant ATB 1] to the user
+30151001	enemy	attack	One single attack (1.00)
+31544912	enemy	attack	6/10 single attacks (0.60 each) if the target's Holy weakness level is 0-4/5+
