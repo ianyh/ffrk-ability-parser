@@ -1,0 +1,4 @@
+23610005	self		Grants [Soul Drive Mode], [Soul Drive Mode: Cidolfus (Lightning)] and [Instant ATB 1] to the user
+30151001	enemy	attack	One single attack (1.00)
+31546442	self		Grants [200% ATB 1] to the user
+31546442	party		grants [Attach Lightning] to all allies with Attach Lightning or without an Infusion

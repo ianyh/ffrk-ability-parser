@@ -1,0 +1,10 @@
+20400085	enemy	attack	Seven single attacks (0.90 each) capped at 19999
+20400085	self		grants [Crystal Force Mode], [Damage Cap +10000] and [Crystal Force Mode: Bartz (Fire/Water/Wind/Earth)] to the user
+20400085	self		grants [Attach Fire with Stacking]/[Attach Water with Stacking]/[Attach Wind with Stacking]/[Attach Earth with Stacking] if entry damage was Fire/Water/Wind/Earth
+30151001	enemy	attack	One single attack (1.00)
+31546766	enemy	attack	Six single attacks (2.00 each) capped at 19999
+31546766	self		grants [Dualcast Fire, Water, Wind, Earth 2], [DEF and RES 50% Piercing 2] and [200% ATB 1] to the user
+31546765	enemy	attack	Six single attacks (2.00 each) capped at 19999
+31546765	self		grants [Instant Cast 1], [Instant ATB 1] and [Crystal Force Chase Mode: Bartz] to the user
+31546765	self		grants [Attach Fire with Stacking]/[Attach Water with Stacking]/[Attach Wind with Stacking]/[Attach Earth with Stacking] if entry damage was Fire/Water/Wind/Earth
+31546773	self		Grants [Instant ATB 1] and [Instant Cast 1] to the user

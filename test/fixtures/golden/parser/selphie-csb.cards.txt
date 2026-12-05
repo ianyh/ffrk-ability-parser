@@ -1,0 +1,7 @@
+20510027	party		Activates VIII Chain (max 150, field +50%)
+20510027	party		grants [ATK, MAG and MND +30%], [Instant Cast 1] and [Stoneskin: 30%] to all allies
+20510027	self		grants [Linked Assist Mode: VIII] to the user
+30151001	enemy	attack	One single attack (1.00)
+31546277	party		Grants [ATK, MAG and MND +30%], [Instant Cast 1] and [Stoneskin: 30%] to all allies
+31546277	self		grants [Linked Assist Mode: VIII] to the user
+31546268	enemy		Grants [Imperil Prismatic 10% (15s)] to enemies

@@ -1,0 +1,7 @@
+23490012	enemy	attack	Seven single attacks (0.90 each) capped at 19999
+23490012	self		grants [Zenith Mode], [Damage Cap +10000] and [Zenith Mode: Rain] to the user
+23490012	self		grants [Attach Fire 2 with Stacking]/[Attach Earth 2 with Stacking] if entry damage was Fire/Earth
+30151001	enemy	attack	One single attack (1.00)
+30141412	enemy	attack	Six single attacks (1.20 each) capped at 9999/19999 after 1-2/3+ uses
+30141412	self		Grants [Increase Status Level] to the user
+31542873	party		Grants [Buff Fire 30% (15s)] and [Buff Earth 30% (15s)] to all allies

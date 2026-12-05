@@ -1,0 +1,9 @@
+22540037	enemy	attack	One single piercing attack (31.00) capped at 199999
+22540037	self		grants [Extra Mode], [Damage Cap +20000], [Extra Mode: Seymour], [Instant ATB 1] and [Attach Dark 3 with Secondary Stacking] to the user
+22540037	party		grants [ATK, MAG and MND +15%, DEF and RES +25% (25s)] and [Pentabuff Damage Boost (15s)] to all allies
+22540037	enemy	attack	immediately casts [Ability Crash] if Anima's Pain or Cursed Requiem is equipped
+30151001	enemy	attack	One single attack (1.00)
+30111823	enemy	attack	Six single attacks (3.95 each)
+30111823	party		Grants [Buff Dark 10% (5s)] to all allies
+30131523	enemy	attack	Seven group attacks (5.40 each) capped at 19999
+22540040	enemy	attack	Twenty single attacks (3.35 each) capped at 19999
