@@ -170,7 +170,8 @@ let statusDecoderReady = false;
 
 // { name, effects, defaultDuration } for a status from the decoder, or null. followUpEffects:
 // { source: [Effects] } for follow-ups the Other tab doesn't list (a Soul Drive Mode's).
-function describeFromGameData(id, followUpEffects) {
+// abilityEffects: { abilityId: Effects } for abilities the Other tab doesn't have.
+function describeFromGameData(id, followUpEffects, abilityEffects) {
   const key = DB.statusAilments[id];
   if (!key || !rawBattleJs || !DB.sheetRows || DB.decoderError) return null;
   // If the engine can't start (e.g. a battle.js update moved what it scans), parsing
@@ -182,7 +183,7 @@ function describeFromGameData(id, followUpEffects) {
       statusDecoder.buildStatusAssignments();
       statusDecoderReady = true;
     }
-    const d = statusDecoder.decodeStatus(key, { followUpEffects });
+    const d = statusDecoder.decodeStatus(key, { followUpEffects, abilityEffects });
     return d?.decoded
       ? { name: d.commonName || null, effects: d.effects ?? '', defaultDuration: d.defaultDuration ?? '', missingAbilities: d.missingAbilities ?? [] }
       : null;
@@ -4405,6 +4406,14 @@ function processBattleJson(jsonText) {
     // A Soul Drive Mode's Effects take what it casts, from its soul drive in this paste.
     for (const m of DB.missingStatuses.values()) {
       if (m.described?.name in DB.soulDriveFollowUps) m.described = describeFromGameData(m.id, { [m.described.name]: [DB.soulDriveFollowUps[m.described.name]] }) ?? m.described;
+    }
+    // One that casts an ability the Other tab doesn't have, but this paste does: described again
+    // with that ability's Effects from its card, as a Tactical ATB chase's grants are written out
+    // in its Status row and the ability gets no Other row (docs/decisions.md "Tactical ATB statuses").
+    const pasteEffects = Object.fromEntries(DB.cardEffects.filter(c => !c.sheet && c.text).map(c => [c.abilityId, c.text]));
+    for (const m of DB.missingStatuses.values()) {
+      if (!m.described?.missingAbilities?.some(id => String(id) in pasteEffects)) continue;
+      m.described = describeFromGameData(m.id, null, pasteEffects) ?? m.described;
     }
     const missing = [...DB.missingStatuses.values()];
     resultsEl.innerHTML = markMissingStatuses(resultsEl.innerHTML, missing) + renderMissingStatuses(missing);
