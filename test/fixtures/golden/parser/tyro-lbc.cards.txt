@@ -1,0 +1,5 @@
+20140043	enemy	attack	Ten single ranged attacks (0.80 or 2.60 each) capped at 19999 based on ATK and MAG
+20140043	party		activates Core/Beyond Chain (max 150, field +0%) or adds 25 to the current Core/Beyond Chain maximum limit
+20140043	self		grants [Chain Force Mode: Tyro (Core/Beyond)] and [Instant ATB 1] to the user
+30151001	enemy	attack	One single attack (1.00)
+31545044	enemy	attack	Four single ranged attacks (0.31 or 1.29 each) based on ATK and MAG

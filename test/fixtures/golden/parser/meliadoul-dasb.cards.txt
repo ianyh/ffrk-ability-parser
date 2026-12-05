@@ -1,0 +1,9 @@
+22950013	enemy	attack	Seven single attacks (0.90 each) capped at 19999
+22950013	self		grants [Damage Cap +10000], [Twin Element Mode II (Earth, Holy)], [Dual Awoken Knight Mode I (Meliadoul)] and [Knight Resonance +5% Boost] to the user
+30151001	enemy	attack	One single attack (1.00)
+22950017	self		Grants [Instant ATB 1] and [Dual Awoken Knight Mode II (Meliadoul)] to the user
+31544392	party		Grants [Buff Prismatic 60% (5s)] or [Buff Prismatic 10% (5s)] to all allies
+31544367	enemy	attack	Seven single attacks (0.90 each) capped at 19999
+31544367	self		Grants [Damage Cap +10000], [Twin Element Mode II (Earth, Holy)], [Dual Awoken Knight Mode I (Meliadoul)] and [Knight Resonance +5% Boost] to the user
+31544391	enemy	attack	Four single attacks (0.60 each)
+31544391	enemy		Causes [ATK and DEF -50% (8s)]/[DEF and MAG -50% (8s)]/[DEF and MND -50% (8s)] on enemy after 1+3n/2+3n/3+3n uses

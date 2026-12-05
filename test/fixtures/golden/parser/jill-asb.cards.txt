@@ -1,0 +1,4 @@
+23590005	enemy	attack	Five single attacks (2.60 each)
+23590005	self		grants [Accel Mode], [Damage Cap +10000], [Accel Mode: Jill] and [Instant ATB 1] to the user
+30151001	enemy	attack	One single attack (1.00)
+31545704	enemy	attack	6/12 single attacks (1.50 each) every 1+2n/2+2n uses

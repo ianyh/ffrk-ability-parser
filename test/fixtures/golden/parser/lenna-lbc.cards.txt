@@ -1,0 +1,5 @@
+20200025	enemy	attack	Ten single attacks (2.70 each) capped at 19999
+20200025	party		activates V Chain (max 150, field +0%) or adds 25 to the current V Chain maximum limit and increases the current chain count on all enemies by 10
+20200025	self		grants [Chain Force Mode: Lenna] and [Instant ATB 1] to the user
+30151001	enemy	attack	One single attack (1.00)
+31544280	party		Grants [Quick Cast 1] to all allies

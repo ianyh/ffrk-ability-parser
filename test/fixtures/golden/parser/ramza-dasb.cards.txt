@@ -1,0 +1,9 @@
+22140019	enemy	attack	Seven single attacks (0.90 each) capped at 19999
+22140019	party		grants [50% Critical (25s)] to all allies
+22140019	self		grants [Attach Holy with Stacking], [Damage Cap +10000], [Knight Resonance +5% Boost] and [Dual Awoken Knight Mode I (Ramza)] to the user
+30151001	enemy	attack	One single attack (1.00)
+22140021	self		Grants [Instant ATB 1] and [Dual Awoken Knight Mode II (Ramza)] to the user
+31543568	enemy	attack	Seven single attacks (0.90 each) capped at 19999
+31543568	party		Grants [50% Critical (25s)] to all allies
+31543568	self		grants [Attach Holy with Stacking], [Damage Cap +10000], [Knight Resonance +5% Boost] and [Dual Awoken Knight Mode I (Ramza)] to the user
+31543551	party		Grants [60% Critical (15s)]/[80% Critical (15s)]/[100% Critical (15s)] to all allies after 1/2/3+ uses

@@ -1,0 +1,5 @@
+22970027	enemy	attack	Five single ranged attacks (0.80 each)
+22970027	self		grants [Accel Mode], [Damage Cap +10000], [Accel Mode: Prompto] and [Instant ATB 1] to the user
+30151001	enemy	attack	One single attack (1.00)
+31545808	enemy	attack	2/10 single ranged attacks (0.60 each) if the target's Lightning weakness level is 0-4/5+
+31545808	enemy		causes [Imperil Lightning 10% (5s)] on enemy if the target's Lightning weakness level is 0-4

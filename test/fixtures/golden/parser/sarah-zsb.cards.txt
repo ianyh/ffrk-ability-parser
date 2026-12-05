@@ -1,0 +1,11 @@
+22300018	party		Restores HP (105) capped at 19999
+22300018	party		removes KO [Raise: 100%] capped at 19999
+22300018	self		grants [Zenith Mode], [Damage Cap +10000] and [Zenith Mode: Sarah] to the user
+22300018	party		grants [Haste], [Regenga], [High Quick Cast 2] and [Natural Cure: Sarah] to all allies
+30151001	enemy	attack	One single attack (1.00)
+30241182	party		Restores HP (20)
+30121432	party		Restores 2500 HP
+30121432	party		Grants [10% Damage Reduction Barrier 1] to all allies
+31544784	self		Grants [HP Stock (6000)] to the user
+31544782	party		Restores HP (25)
+31544782	party		Grants [Quick Cast 1] to all allies

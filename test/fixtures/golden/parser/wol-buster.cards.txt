@@ -1,0 +1,6 @@
+20330043	enemy	attack	One single attack (8.00) capped at 99999
+20330043	self		grants [Buster Mode], [Buster Chase Mode: Warrior of Light], [Instant ATB 1] and [Attach Holy with Secondary Stacking] to the user
+30151001	enemy	attack	One single attack (1.00)
+20330046	enemy	attack	One group attack (8.00) capped at 99999
+20330046	self		Grants [Instant ATB 1] to the user
+31546933	enemy	attack	Six single attacks (0.90 each)

@@ -1,0 +1,9 @@
+22540038	enemy	attack	Seven single attacks (3.05 each) capped at 19999
+22540038	self		grants [Crystal Force Mode], [Damage Cap +10000] and [Crystal Force Mode: Seymour (Dark) II] to the user
+22540038	self		grants [200% ATB 1] to the user/[Dark Buff Damage Boost (15s)] to all allies if there are 0-1/2+ allies with Attach Dark
+22540038	self		grants [Attach Dark with Stacking]
+30151001	enemy	attack	One single attack (1.00)
+31547334	enemy	attack	Eight single attacks (6.60 each) capped at 19999
+31547334	self		grants [Damage Cap +10000 3], [Quick Cast 3], [Magical +30% Boost 3], [DEF and RES 50% Piercing 3] and [200% ATB 1] to the user
+31547333	enemy	attack	Eight single attacks (6.60 each) capped at 19999
+31547333	self		grants [Soul Break Gauge +250], [Instant Cast 1] and [200% ATB 1] to the user
