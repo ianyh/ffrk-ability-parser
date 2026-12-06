@@ -54,6 +54,7 @@ const DB = {
   missingStatuses:    new Map(), // id → { id, codedName, described } seen in this parse without a Status-tab row
   soulDriveFollowUps: {},        // Soul Drive Mode name → the Effects of what it casts, from this parse's soul drive
   unknownActions:     new Set(), // action ids seen in this parse that the Action Args sheet doesn't list
+  unreadContinuations: new Map(), // id → why: abilities an action 245 runs after its first that may do more than play an animation
   cardEffects:        [],        // this parse's abilities with their Effects in parts (generateEffects), for --cards
   decoderError:       null,      // why the Status Decoder engine couldn't start, if it couldn't
 };
@@ -331,6 +332,13 @@ const ACTION_ARG_SUPPLEMENTS = {
   226: { arg1: 'relatedAbilityId' },
   // 239 — MasterShingiAction: arg2 is the follow-up cast when Master Mode ends ("North Star: …")
   239: { arg2: 'masterFinishAbilityId' },
+  // 245 — ContinuousMultiAbilityAction (not on the sheet yet): runs arg1…arg5 one after another;
+  // arg6 skips a later one that fails, arg7 is how many show the supporter effect. Barnabas's
+  // Weapon Skill and Battle Strike run their attack, then an animation-only ability.
+  245: {
+    arg1: 'wrappedAbilityId', arg2: 'continuedAbilityId', arg3: 'continuedAbilityId', arg4: 'continuedAbilityId',
+    arg5: 'continuedAbilityId', arg6: 'ignoreFailedAbilities', arg7: 'supporterEffectAbilityNum',
+  },
 };
 
 function getActionFormula(actionId) {
@@ -1061,6 +1069,17 @@ function parseAbility(ability, allAbilities, parsedSet) {
           break;
         case 'relatedAbilityId':
           break; // Not used by the action (see ACTION_ARG_SUPPLEMENTS 226).
+        case 'ignoreFailedAbilities':
+        case 'supporterEffectAbilityNum':
+          break; // How action 245 runs its abilities, not what they do.
+        case 'continuedAbilityId': {
+          // Action 245's later abilities. One that only plays an animation (sub-action type 1,
+          // in IF blocks) adds nothing; anything else isn't described yet, so it's flagged.
+          const sub = numVal > 0 ? allAbilities.find(a => a.ability_id == rawVal) : null;
+          const animationOnly = sub && (sub.sub_actions ?? []).every(sa => ['0', '1'].includes(String(sa.type))) && !Number(sub.options?.status_ailments_id);
+          if (numVal > 0 && !animationOnly) DB.unreadContinuations.set(rawVal, sub ? 'does more than play an animation' : 'isn\'t in the paste');
+          break;
+        }
         default:
           if (rawVal && rawVal !== '0') result.unknownArgs.push({ type: argType, value: rawVal });
       }
@@ -4246,6 +4265,9 @@ function renderParseWarnings() {
   for (const id of DB.unknownActions) {
     warnings.push(`Action ${esc(id)} isn't in the Action Args sheet, so its arguments weren't read and these rows may be missing effects. Add it to the sheet, then Refresh data.`);
   }
+  for (const [id, why] of DB.unreadContinuations) {
+    warnings.push(`Ability ${esc(id)} runs after another one (action 245) and ${why}, but the parser doesn't describe what it does, so these rows may be missing its effects.`);
+  }
   if (DB.decoderError) {
     warnings.push(`The Status Decoder couldn't start (${esc(DB.decoderError)}), so statuses missing from the Status tab show their coded names.`);
   }
@@ -4330,6 +4352,7 @@ function processBattleJson(jsonText) {
   DB.missingStatuses = new Map();
   DB.soulDriveFollowUps = {};
   DB.unknownActions = new Set();
+  DB.unreadContinuations = new Map();
   DB.cardEffects = [];
   let json;
   try {
