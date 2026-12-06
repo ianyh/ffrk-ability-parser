@@ -1993,6 +1993,22 @@ function generateEffects(parsed) {
     return Number(m[1]) + 1;
   }
 
+  // A follow-up that checks how many times it has been cast: `actorCondition: { generalValue:
+  // { <key>: { abilityDoneCount: { remainder: [n, n-1] } } } }`, where <key> is a status's
+  // COUNT_ABILITY_DONE counter of this ability. The counter starts at 0 when the status is set
+  // and goes up after each cast, so cast k sees k-1 and the check passes on casts n, 2n, 3n…:
+  // "every third cast" (Barnabas's 斬一閃, 31547413; docs/decisions.md "Grants on every Nth
+  // cast"). Returns the ordinal ("second", "third", …), or null.
+  function everyNthCastOf(condArgStr, abilityId) {
+    const m = /^\s*actorCondition\s*:\s*\{\s*generalValue\s*:\s*\{\s*(\w+)\s*:\s*\{\s*abilityDoneCount\s*:\s*\{\s*remainder\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]\s*\}\s*,?\s*\}\s*,?\s*\}\s*,?\s*\}\s*$/.exec(condArgStr ?? '');
+    if (!m || Number(m[3]) !== Number(m[2]) - 1) return null;
+    const countDone = DB.game?.conf?.STATUS_AILMENTS_PARAM_EFFECT_TYPE?.COUNT_ABILITY_DONE;
+    const counts = Object.values(DB.game?.statusParams ?? {}).some(p => (p?.effects ?? []).some(e =>
+      e.type === countDone && e.generalValueKey === m[1] && String(e.abilityCondition?.abilityId) === String(abilityId)
+      && Object.keys(e.abilityCondition).length === 1));
+    return counts ? ({ 2: 'second', 3: 'third', 4: 'fourth', 5: 'fifth' })[m[2]] ?? null : null;
+  }
+
   // Detect a nested conditional:
   //   Outer IF = stat comparison (e.g. isAParamLessThanBParam: atk < mnd)
   //   Each branch contains an inner IF/ELSE/ENDIF use-count conditional with attacks.
@@ -2853,7 +2869,8 @@ function generateEffects(parsed) {
         // One-sided: "grants [X] to self if condition" or "after N uses" for stateLevel.equal
         const tLabel   = targetLabel(condStat.ifTarget) || targetLabel(condStat.elseTarget);
         const useCount = parseStateLevelEqualCondition(condStat.conditionArg);
-        const when = useCount != null ? ` after ${useCount} uses` : statLabel ? ` if ${statLabel}` : '';
+        const nth = useCount == null && everyNthCastOf(condStat.conditionArg, exec.abilityId ?? parsed.abilityId);
+        const when = useCount != null ? ` after ${useCount} uses` : nth ? ` every ${nth} cast` : statLabel ? ` if ${statLabel}` : '';
         // A status on enemies is caused: "causes [Blind] on enemy".
         // A status on enemies is caused, in its place among the clauses: "causes [Blind] on enemy".
         if (ifStr && tLabel.includes('enem')) clause(`${CAUSES}${ifStr}${tLabel.replace(' to ', ' on ')}${when}`, 'enemy');
