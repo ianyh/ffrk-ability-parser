@@ -2812,7 +2812,17 @@ function generateEffects(parsed) {
           // (docs/decisions.md "Either/or grants").
           const stat = parseStatComparisonLabel(condStat.conditionArg);
           const ifT = targetLabel(condStat.ifTarget), elseT = targetLabel(condStat.elseTarget);
-          if (stat && ifStr && elseStr && ifT !== elseT) {
+          const synergy = /^\s*actorCondition/.test(condStat.conditionArg ?? '')
+            && (/hasSeriesStatusBonusBuddy\s*:\s*true/.test(condStat.conditionArg) ? 'Realm Synergy'
+              : /hasJobStatusBonusBuddy\s*:\s*true/.test(condStat.conditionArg) ? 'Job Synergy' : null);
+          if (synergy && ifStr && elseStr) {
+            // The user's synergy picks the branch, each with its own target; one on enemies is
+            // caused: "grants [A] to all allies or causes [B] on enemy if the user has/does not
+            // have Job Synergy" (docs/decisions.md "Synergy splits").
+            const side = (str, t, first) => t.includes('enem') ? `${first ? CAUSES : 'causes '}${str}${t.replace(' to ', ' on ')}` : `${str}${t}`;
+            const both = ifT === elseT ? `${ifStr} or ${elseStr}${ifT}` : `${side(ifStr, ifT, true)} or ${side(elseStr, elseT, false)}`;
+            clause(`${both} if the user has/does not have ${synergy}`, ifT.includes('enem') ? 'enemy' : bandOfTargetLabel(ifT));
+          } else if (stat && ifStr && elseStr && ifT !== elseT) {
             // Branches to different targets each keep theirs: "[Y] to all allies or [X] to the user".
             clause(`${elseStr}${elseT} or ${ifStr}${ifT} based on ${statsInOrder(condStat.conditionArg)}`, bandOfTargetLabel(elseT));
           } else {
