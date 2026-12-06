@@ -44,3 +44,14 @@ test('a normal parse shows no warnings', async () => {
   const page = await loadPage('ability_parser', { gameData: false });
   assert.doesNotMatch(parse(page, fixture('rain-zsb.txt')), /parse-warning/);
 });
+
+test('action 245 runs its first ability; a later one that does more than play an animation is reported', async () => {
+  const page = await loadPage('ability_parser', { gameData: false });
+  // Rain's Zenith as an action 245: arg1 (31542879) runs first, then arg2 (30141412, an
+  // attack) and arg3 (30141411, not in the paste).
+  const html = parse(page, fixture('rain-zsb.txt').replace('"action_id": "233"', '"action_id": "245"'));
+  assert.doesNotMatch(html, /Action 245 isn't in the Action Args sheet/);
+  assert.match(html, /⚠ Ability 30141412 runs after another one \(action 245\) and does more than play an animation/);
+  assert.match(html, /⚠ Ability 30141411 runs after another one \(action 245\) and isn't in the paste/);
+  assert.match(html, /class="sbp-tsv-area"/, 'the rows are still shown');
+});
