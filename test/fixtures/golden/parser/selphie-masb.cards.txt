@@ -1,0 +1,9 @@
+20510024	self		Grants [Master Mode], [Master Mode: Selphie] and [Instant ATB 1] to the user
+20510024	party		grants [Learning Mode: Selphie (VIII)], [Learning Mode: Selphie (Ice)] and [Max HP +2000] to all allies
+30151001	enemy	attack	One single attack (1.00)
+20510026	enemy	attack	One single piercing attack (28.00) capped at 199999
+20510026	party		Grants [Instant Cast 1] to all allies
+20510026	party		grants [200% ATB 1] to all allies with Attach Ice
+31545886	enemy	attack	Ten single attacks (3.10 each)
+31545886	self		increases Hero Boost level by 1
+31545886	party		increases Learning Mode: Selphie (VIII) or Learning Mode: Selphie (Ice) level by 1 to all allies if the user has/does not have Realm Synergy

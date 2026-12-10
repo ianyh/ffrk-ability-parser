@@ -1,0 +1,4 @@
+23560013	party		Activates Poison Chain (max 150, field +30%)
+23560013	party		grants [ATK +50% (25s)] or [MAG +50% (25s)] to all allies based on ATK or MAG
+30151001	enemy	attack	One single attack (1.00)
+31543909	party		Grants [ATK +50% (25s)] or [MAG +50% (25s)] to all allies based on ATK or MAG

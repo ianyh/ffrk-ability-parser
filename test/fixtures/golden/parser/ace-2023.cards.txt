@@ -1,0 +1,18 @@
+22790026	enemy	attack	Seven single attacks (3.05 each) capped at 19999
+22790026	self		grants [Crystal Force Mode], [Damage Cap +10000] and [Crystal Force Mode: Ace (Fire)] to the user
+22790026	self		grants [Attach Fire with Stacking]
+30151001	enemy	attack	One single attack (1.00)
+30111401	enemy	attack	Six single attacks (3.50 each)
+30511433	enemy	attack	One single attack (1.50)
+30501371	enemy	attack	One single attack (1.00)
+30501451	enemy	attack	One single attack (1.00)
+30501301	enemy	attack	One single attack (1.00)
+30501411	enemy	attack	One single attack (1.00)
+30501421	enemy	attack	One single attack (1.00)
+30510093	enemy	attack	One single attack (1.00)
+30510053	enemy	attack	One single attack (1.00)
+30501441	enemy	attack	One single attack (1.00)
+30510563	enemy	attack	One single attack (1.00)
+31543391	enemy	attack	Six single attacks (6.60 each) capped at 19999
+31543391	self		grants [Damage Cap +10000 2], [Quick Cast 2], [Magical +30% Boost 2], [DEF and RES 50% Piercing 2] and [200% ATB 1] to the user
+30521010	enemy	attack	Three single attacks (3.03 each)

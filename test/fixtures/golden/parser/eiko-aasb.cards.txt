@@ -1,0 +1,6 @@
+20620036	enemy	attack	Fifteen single attacks (1.32 each)
+20620036	party		grants [Critical Chance +50% (25s)] and [High Quick Cast 2] to all allies
+20620036	self		grants [Awoken Descendant Of The Summoner] to the user
+20620036	self		grants [Soul Break Gauge +250] to the user/[100% Critical (25s)] to all allies if there are 0-3/4+ IX allies in the party
+30151001	enemy	attack	One single attack (1.00)
+31544227	party		Restores HP (10/15/25/35/45) at rank 1/2/3/4/5 of the triggering ability

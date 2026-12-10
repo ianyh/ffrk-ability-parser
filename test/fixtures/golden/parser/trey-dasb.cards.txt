@@ -1,0 +1,9 @@
+23430021	enemy	attack	Seven single ranged attacks (0.90 each) capped at 19999
+23430021	party		grants [ATK and MND +30%, DEF and RES +25% (25s)] to all allies
+23430021	self		grants [Damage Cap +10000], [Sharpshooter Resonance +5% Boost] and [Dual Awoken Sharpshooter Mode I (Trey v2)] to the user
+30151001	enemy	attack	One single attack (1.00)
+23430022	self		Grants [Instant ATB 1], [Dual Awoken Sharpshooter Mode II (Trey v2)] and [Tri-Element Mode II (Fire, Ice, Water)] to the user
+31543742	self		Grants [Sharpshooter +30% Boost 2]/[Sharpshooter +30% Boost 2], [200% ATB 2]/[Sharpshooter +30% Boost 2], [Instant ATB 2] to the user if there are 0-2/3/4+ Sharpshooter allies in the party
+31543757	enemy	attack	Seven single ranged attacks (0.90 each) capped at 19999
+31543757	party		Grants [ATK and MND +30%, DEF and RES +25% (25s)] to all allies
+31543757	self		grants [Damage Cap +10000], [Sharpshooter Resonance +5% Boost] and [Dual Awoken Sharpshooter Mode I (Trey v2)] to the user

@@ -1,0 +1,9 @@
+22310036	self		Grants [Tactical Awoken Mode], [Tactical Awoken Mode: Garland] and [ATK +500 (25s) (Tactical)] to the user
+30151001	enemy	attack	One single attack (1.00)
+22310037	enemy	attack	One single piercing attack (11.00) capped at 199999
+22310037	self		Grants [Dark Damage Cap +20000 (Tactical)], [Dark 125% ATB Quick Cycle (Tactical)], [Instant ATB 1] and [Instant Cast 1] to the user
+22310037	party		grants [Deadly Strikes +20% (15s)] to all allies if there are 4+ Warrior I/I allies in the party, grants [Deadly Strikes +30% (Tactical)] to the user if not
+31546033	enemy	attack	One group attack (10.00) capped at 199999
+31546042	self		Grants [Tactical Awoken Mode: Garland] and [ATK +500 (25s) (Tactical)] to the user
+31545796	self		Grants [125% ATB 1] to the user
+31545795	self		Grants [111% ATB 1] to the user

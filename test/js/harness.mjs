@@ -149,10 +149,11 @@ const SHEET_ROUTES = {
 const BATTLE_JS_ROUTES = ['/data/battle_js', '/ability_parser/battle_js'];
 
 // battleJsOverride replaces the snapshot's battle.js (e.g. a simulated repack);
-// sheetsOverride, if given, maps the snapshot's sheets to the ones served.
+// sheetsOverride, if given, is the sheets to serve (tab name → rows, e.g. the live site's)
+// or a function that maps the snapshot's sheets to them.
 function makeFetch(battleJsOverride, sheetsOverride) {
   return async url => {
-    const sheets = sheetsOverride ? sheetsOverride(snapshot().sheets) : snapshot().sheets;
+    const sheets = typeof sheetsOverride === 'function' ? sheetsOverride(snapshot().sheets) : sheetsOverride ?? snapshot().sheets;
     const battleJs = battleJsOverride ?? snapshot().battleJs;
     const ok = (body, json) => ({
       ok: true,
@@ -222,8 +223,9 @@ export function runBattleJsInVm(battleJs, underscoreJs) {
 // gameData: false keeps battle.js from running (the decoder then has no game data),
 // e.g. for a simulated repack whose renamed battle.js can't be executed.
 // search: the page URL's query string, e.g. '?ability=1&status=2'.
-// sheets: a function that changes the served sheets, e.g. to drop a Status-tab row so a
-// test doesn't depend on what the snapshot's sheet happens to have.
+// sheets: the sheets to serve instead of the snapshot's (tab name → rows), or a function
+// that changes the snapshot's, e.g. to drop a Status-tab row so a test doesn't depend on
+// what the snapshot's sheet happens to have.
 export async function loadPage(view, { timeoutMs = 60000, battleJs, gameData = true, search = '', sheets } = {}) {
   const page = PAGES[view];
   if (!page) throw new Error(`Unknown page: ${view}`);
@@ -258,6 +260,24 @@ export async function loadPage(view, { timeoutMs = 60000, battleJs, gameData = t
     await sleep(5);
   }
   return { view, document, exports, eval: evalIn };
+}
+
+// ─── Reading the parser's output ─────────────────────────────────────────────
+export const decodeHtml = s => s.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+
+// Each sheet preview in the Ability Parser's results: its prefix (sbp Soul Breaks,
+// ekp Extra, fup Other), id, the TSV fields, and the column names with flags for
+// cells copied from the sheet and columns the sheet fills with a formula.
+export function sheetPreviews(html) {
+  const out = [];
+  const re = /<textarea class="sbp-tsv-area" id="([a-z]+)-tsv-(\d+(?:-ws|-ds)?)"[^>]*>([\s\S]*?)<\/textarea>[\s\S]*?<table class="sb-preview-table">([\s\S]*?)<\/table>/g;
+  for (const [, prefix, id, tsv, table] of html.matchAll(re)) {
+    const cols = [...table.matchAll(/<td class="sbp-col">([\s\S]*?)<\/td>\s*<td([^>]*)>/g)]
+      .map(m => ({ name: decodeHtml(m[1]).trim(), fromSheet: /sbp-sheet/.test(m[2]), formula: /sbp-formula/.test(m[2]) }));
+    out.push({ prefix, id, fields: decodeHtml(tsv).split('\t'), cols });
+  }
+  return out;
 }
 
 // ─── Golden files ────────────────────────────────────────────────────────────

@@ -54,6 +54,8 @@ const DB = {
   missingStatuses:    new Map(), // id → { id, codedName, described } seen in this parse without a Status-tab row
   soulDriveFollowUps: {},        // Soul Drive Mode name → the Effects of what it casts, from this parse's soul drive
   unknownActions:     new Set(), // action ids seen in this parse that the Action Args sheet doesn't list
+  unreadContinuations: new Map(), // id → why: abilities an action 245 runs after its first that may do more than play an animation
+  cardEffects:        [],        // this parse's abilities with their Effects in parts (generateEffects), for --cards
   decoderError:       null,      // why the Status Decoder engine couldn't start, if it couldn't
 };
 
@@ -126,6 +128,29 @@ async function loadBattleJs() {
       const ids = m[2].match(/\d+/g)?.map(Number) ?? [];
       if (ids.length) DB.bundleContents[bundleId] = ids;
     }
+    // Today's battle.js lists each group's statuses by key, sometimes adding another group's:
+    // X[v.STATUS_AILMENTS_BUNDLE.PROTECT_SHELL_HASTE_BUNDLE]=[m.PROTECT,m.SHELL,m.HASTE]
+    // X[v.STATUS_AILMENTS_BUNDLE.A]=[m.B].concat(X[v.STATUS_AILMENTS_BUNDLE.C])
+    // (keys survive minification). Groups assigned from a variable aren't read.
+    {
+      const bundleIds = maps.STATUS_AILMENTS_BUNDLE ?? {}, statusIds = maps.STATUS_AILMENTS_TYPE ?? {};
+      const listed = new Map();
+      for (const m of js.matchAll(/STATUS_AILMENTS_BUNDLE\.([A-Z0-9_]+)\]=\[([^\]]*)\]((?:\.concat\([^)]*\)+)*)/g)) {
+        const id = bundleIds[m[1]];
+        if (id == null || DB.bundleContents[id] || listed.has(id)) continue;
+        const own = [...m[2].matchAll(/\.([A-Z][A-Z0-9_]*)/g)].map(x => statusIds[x[1]]).filter(v => v != null);
+        const more = [...m[3].matchAll(/STATUS_AILMENTS_BUNDLE\.([A-Z0-9_]+)/g)].map(x => bundleIds[x[1]]).filter(v => v != null);
+        listed.set(id, { own, more });
+      }
+      const contents = (id, seen = new Set()) => {
+        if (DB.bundleContents[id]) return DB.bundleContents[id];
+        const b = listed.get(id);
+        if (!b || seen.has(id)) return [];
+        seen.add(id);
+        return [...b.own, ...b.more.flatMap(o => contents(o, seen))];
+      };
+      for (const id of listed.keys()) { const ids = contents(id); if (ids.length) DB.bundleContents[id] = [...new Set(ids)]; }
+    }
 
     const totalConsts = Object.values(maps).reduce((s, m) => s + Object.keys(m).length, 0);
     setLoadState('battlejs', 'ok', `${totalConsts} constants, ${Object.keys(DB.bundleContents).length} bundles`);
@@ -146,7 +171,8 @@ let statusDecoderReady = false;
 
 // { name, effects, defaultDuration } for a status from the decoder, or null. followUpEffects:
 // { source: [Effects] } for follow-ups the Other tab doesn't list (a Soul Drive Mode's).
-function describeFromGameData(id, followUpEffects) {
+// abilityEffects: { abilityId: Effects } for abilities the Other tab doesn't have.
+function describeFromGameData(id, followUpEffects, abilityEffects) {
   const key = DB.statusAilments[id];
   if (!key || !rawBattleJs || !DB.sheetRows || DB.decoderError) return null;
   // If the engine can't start (e.g. a battle.js update moved what it scans), parsing
@@ -158,7 +184,7 @@ function describeFromGameData(id, followUpEffects) {
       statusDecoder.buildStatusAssignments();
       statusDecoderReady = true;
     }
-    const d = statusDecoder.decodeStatus(key, { followUpEffects });
+    const d = statusDecoder.decodeStatus(key, { followUpEffects, abilityEffects });
     return d?.decoded
       ? { name: d.commonName || null, effects: d.effects ?? '', defaultDuration: d.defaultDuration ?? '', missingAbilities: d.missingAbilities ?? [] }
       : null;
@@ -287,8 +313,8 @@ async function loadSheets() {
 // ─── Parsing helpers ─────────────────────────────────────────────────────────
 
 // Local supplement for action_ids whose rows exist in the community sheet but whose action_id
-// cell is dropped by the gviz CSV export (known gviz bug for late-sheet rows).
-// Values copied directly from the sheet.
+// cell the gviz CSV export dropped (ACTION_ARGS_SHEET_URL is now the plain CSV export, which
+// keeps them), and for arg names the sheet leaves blank. Values copied directly from the sheet.
 const ACTION_ARG_SUPPLEMENTS = {
   // 235 — CrystalShingiAction
   235: {
@@ -306,6 +332,13 @@ const ACTION_ARG_SUPPLEMENTS = {
   226: { arg1: 'relatedAbilityId' },
   // 239 — MasterShingiAction: arg2 is the follow-up cast when Master Mode ends ("North Star: …")
   239: { arg2: 'masterFinishAbilityId' },
+  // 245 — ContinuousMultiAbilityAction (not on the sheet yet): runs arg1…arg5 one after another;
+  // arg6 skips a later one that fails, arg7 is how many show the supporter effect. Barnabas's
+  // Weapon Skill and Battle Strike run their attack, then an animation-only ability.
+  245: {
+    arg1: 'wrappedAbilityId', arg2: 'continuedAbilityId', arg3: 'continuedAbilityId', arg4: 'continuedAbilityId',
+    arg5: 'continuedAbilityId', arg6: 'ignoreFailedAbilities', arg7: 'supporterEffectAbilityNum',
+  },
 };
 
 function getActionFormula(actionId) {
@@ -336,6 +369,14 @@ function lookupStatus(id) {
   };
 }
 
+// What a HEAL_SA sub-action's ID removes: a status ("[Haste]"), or one of the
+// STATUS_AILMENTS_BUNDLE groups the sheet names in words.
+const REMOVED_GROUPS = { ESNA: 'negative effects', DISPEL: 'positive effects' };
+function removedText(id, nameOf) {
+  if (!DB.statusAilments[id] && DB.statusBundles[id]) return REMOVED_GROUPS[DB.statusBundles[id]] ?? `[${DB.statusBundles[id]}]`;
+  return `[${nameOf(lookupStatus(id))}]`;
+}
+
 function expandBundle(bundleId) {
   const contents = DB.bundleContents[bundleId] ?? [];
   return contents.map(id => lookupStatus(id));
@@ -347,9 +388,12 @@ function resolveStatuses(idOrIds) {
   for (const id of ids.map(Number)) {
     if (DB.bundleContents[id]) {
       statuses.push(...expandBundle(id).map(s => ({ ...s, fromBundle: id })));
-    } else {
+    } else if (DB.statusAilments[id] || !Object.keys(DB.statusAilments).length) {
       statuses.push(lookupStatus(id));
     }
+    // Otherwise it isn't a status or a group the game has: an arg the Action Args sheet calls a
+    // status that holds a chance instead (action 170's arg7, 137's arg16 and 173's arg2 hold 100,
+    // for 100%), which used to show as "[STATUS_100]" (docs/decisions.md "Status groups").
   }
   return statuses;
 }
@@ -387,12 +431,150 @@ function statusCasters() {
     const map = {};
     for (const [statusId, params] of Object.entries(DB.game.statusParams)) {
       for (const e of params?.effects ?? []) {
-        for (const id of new Set([e.chaseAbilityId, e.abilityId].filter(Boolean))) (map[id] ??= new Set()).add(statusId);
+        const cast = [e.chaseAbilityId, e.abilityId, ...(e.chaseAbilityParams ?? []).map(c => c.chaseAbilityId)];
+        for (const id of new Set(cast.filter(Boolean))) (map[id] ??= new Set()).add(statusId);
       }
     }
     statusCastersCache.set(DB.game, Object.fromEntries(Object.entries(map).map(([id, ids]) => [id, [...ids]])));
   }
   return statusCastersCache.get(DB.game);
+}
+
+// Follow-ups a status picks by the element of the triggering ability (chase type
+// DETECTED_ELEMENT_ID, one ability per element): { ability ID: { ids, elementOf } }, with
+// ids in the game's order. Statuses that cast one ability for every element (Link Assist)
+// aren't families.
+const elementChaseCache = new WeakMap();
+function elementChaseGroups() {
+  if (!DB.game?.statusParams) return {};
+  if (!elementChaseCache.has(DB.game)) {
+    const detected = DB.game.conf?.STATUS_AILMENTS_PARAM_SUB_EFFECT_TYPE?.CHASE?.DETECTED_ELEMENT_ID;
+    const elementKey = Object.fromEntries(Object.entries(DB.game.conf?.ELEMENT_TYPE ?? {}).map(([k, v]) => [v, k]));
+    const map = {};
+    for (const params of Object.values(DB.game.statusParams)) {
+      for (const e of params?.effects ?? []) {
+        if (detected === undefined || e.chaseType !== detected || !e.chaseAbilityParams?.length) continue;
+        const ids = e.chaseAbilityParams.map(c => String(c.chaseAbilityId));
+        if (ids.length < 2 || new Set(ids).size !== ids.length) continue;
+        const elementOf = {};
+        e.chaseAbilityParams.forEach(c => { elementOf[c.chaseAbilityId] = PRISMATIC_ELEMENTS.find(n => n.toUpperCase() === elementKey[c.elementId]); });
+        if (Object.values(elementOf).some(n => !n)) continue;
+        for (const id of ids) map[id] ??= { ids, elementOf };
+      }
+    }
+    elementChaseCache.set(DB.game, map);
+  }
+  return elementChaseCache.get(DB.game);
+}
+
+// The Other tab's IDs, built once per sheet load.
+const otherIdsCache = new WeakMap();
+function otherIds() {
+  if (!otherIdsCache.has(DB.otherMap)) otherIdsCache.set(DB.otherMap, new Set(DB.otherMap.map(r => String(r['ID']))));
+  return otherIdsCache.get(DB.otherMap);
+}
+
+// IDs of the follow-ups a status's game config casts.
+function castsOfStatus(statusId) {
+  const ids = new Set();
+  for (const e of DB.game?.statusParams?.[statusId]?.effects ?? []) {
+    for (const id of [e.chaseAbilityId, e.abilityId, ...(e.chaseAbilityParams ?? []).map(c => c.chaseAbilityId)]) if (id) ids.add(String(id));
+  }
+  return ids;
+}
+
+// A status's Effects name a follow-up with a verb: "casts Spirit Attack: Aerith",
+// "triggers [Destruction: Dorgann]", "chases … with Salary", "uses Spirit Attack: …".
+// ("Quick Cast 1" and "cast speed" don't count: the next word must be a name, which may be
+// the Japanese one a proposed row has, or the <ability missing from Other Tab> placeholder.)
+const NAMES_A_FOLLOW_UP = /\bchas(?:es|e)\b|\b(?:[Cc]asts?|[Tt]riggers?|[Uu]ses)\s+(?=[^\sa-z0-9])/;
+
+// A follow-up the Status tab describes in its casting status's Effects instead of naming it,
+// so it gets no Other-tab row (docs/decisions.md "Follow-ups described in their status").
+// Returns the casting statuses' names, or null. Only for a follow-up the Other tab doesn't
+// have, that doesn't attack, and whose every casting status is on the Status tab and names
+// no other follow-up than the ones it already has rows for; and not when most of the
+// family's follow-ups have rows (Linked Burst Mode: X → "Link Burst: X").
+// A casting status with no Status row yet doesn't count against it when the decoder will
+// describe the grant in that row (one tied to [Tactical Awoken Mode], or a Crystal Force
+// chase: decisions.md "Follow-ups that only grant statuses"), as with 31546558, whose third
+// caster 56802 had no row on 2026-11-29.
+function writtenWithGrants(statusId) {
+  const params = DB.game?.statusParams?.[statusId];
+  if (!params) return false;
+  return (params.durations ?? []).some(d => d.saId != null && DB.statusAilments[d.saId] === 'TACTICAL_AWAKE_MODE')
+    || /^CHASE_MODE_FOR_CRYSTAL_(BUDDY_MODE|FORCE)_/.test(DB.statusAilments[statusId] ?? '');
+}
+
+function inlinedFollowUp(parsed) {
+  if (lookupOtherAbility(parsed.abilityId) || attackSubActions(parsed).length) return null;
+  const casters = statusCasters()[parseInt(parsed.abilityId)] ?? [];
+  if (!casters.length) return null;
+  const names = [];
+  for (const statusId of casters) {
+    if (!DB.statusMap[statusId]?.commonName && writtenWithGrants(statusId)) continue;
+    const row = DB.statusMap[statusId];
+    if (!row?.commonName || !row.effects) return null;
+    let effects = row.effects;
+    for (const other of castsOfStatus(statusId)) {
+      const name = other !== String(parsed.abilityId) && lookupOtherAbility(other)?.['Name'];
+      if (name) effects = effects.split(name).join('');
+    }
+    effects = effects.replace(/casts the last ability used by [^,]*/gi, ''); // mimic modes
+    if (NAMES_A_FOLLOW_UP.test(effects)) return null;
+    // A follow-up also cast by a status outside the family is a shared one, not one of the
+    // family's own (31546773, [Instant ATB 1] and [Instant Cast 1], cast by Crystal Force
+    // Chase Mode: Bartz and by "SB/LB Chase Mode: Instant Cast 1, Instant ATB 1"), so the
+    // family's rows don't decide it.
+    const family = row.commonName.includes(':') ? `${row.commonName.split(':')[0]}:` : null;
+    const shared = family && casters.some(c => !DB.statusMap[c]?.commonName?.startsWith(family));
+    if (family && !shared) {
+      let withRow = 0, without = 0;
+      for (const [id, s] of Object.entries(DB.statusMap)) {
+        if (id === String(statusId) || !s.commonName?.startsWith(family)) continue;
+        for (const f of castsOfStatus(id)) (otherIds().has(f) ? withRow++ : without++);
+      }
+      if (withRow > without) return null;
+    }
+    names.push(row.commonName);
+  }
+  return names.length ? names : null;
+}
+
+// One Other-tab row for a family of element-picked follow-ups that are the same apart from
+// their element, as the sheet's Debilitating Shot row (31540833) covers Chirpy Pilot Mode's
+// nine (docs/decisions.md "Follow-ups picked by the triggering ability's element").
+// Returns { lead, ids, element, effects } or null: when a member is missing from the paste,
+// when they differ in more than the element, or when the Other tab already lists a member
+// other than the first (the sheet keeps that family's rows apart).
+function elementChaseFamily(abilityId, ctx) {
+  const group = elementChaseGroups()[String(abilityId)];
+  if (!group) return null;
+  ctx.elementFamilies ??= new Map();
+  if (ctx.elementFamilies.has(group)) return ctx.elementFamilies.get(group);
+  const family = (() => {
+    if (group.ids.slice(1).some(id => lookupOtherAbility(id))) return null;
+    const members = [];
+    for (const id of group.ids) {
+      const raw = ctx.allAbilities?.find(a => String(a.ability_id) === id);
+      const parsed = raw && parseAbility(raw, ctx.allAbilities, new Set());
+      if (!parsed) return null;
+      const el = new RegExp(`\\b${group.elementOf[id]}\\b`, 'g');
+      const cols = combatColumns(parsed);
+      const text = generateEffectsText(parsed);
+      if (/\bX\b/.test(text)) return null;
+      const plain = { ...cols, element: undefined };
+      members.push({ id, text: text.replace(el, 'X'), same: JSON.stringify([parsed.name, plain]).replace(el, 'X'), elements: cols.element });
+    }
+    if (members.some(m => m.text !== members[0].text || m.same !== members[0].same)) return null;
+    const named = new Set(members.flatMap(m => m.elements.split(', ')).filter(Boolean));
+    const element = [...PRISMATIC_ELEMENTS, 'NE'].filter(n => named.has(n)).join(', ');
+    let effects = members[0].text;
+    if (/\bX\b/.test(effects)) effects = `${effects.replace(/\[([^\]]*\bX\b[^\]]*)\]/g, '$1')}, where X is the element of the triggering ability`;
+    return { lead: group.ids[0], ids: group.ids, element, effects };
+  })();
+  ctx.elementFamilies.set(group, family);
+  return family;
 }
 
 // Other-tab name for a Tactical Awoken Mode's TP MAX follow-up: "TPMAX: <Character>"
@@ -556,6 +738,78 @@ function chainClause(chain) {
   return text;
 }
 
+// A condition whose every branch, ELSE included, makes the same attack makes it whatever the
+// condition says: only what else the branches do depends on it (a Crystal Force Radiant
+// Strike grants Quick Cast and Triplecast, or Instant Cast and Quadracast with 3+ allies).
+// The attack is moved before the block, so it's written once ("Two single attacks (0.90
+// each)", not "(0.90 or 0.90 each)") and the block is worded like any status block. A
+// "whoever sub-action N hit" target that named a removed copy names the kept one.
+//
+// Only for blocks whose wording says what decides them (HOISTED_CONDITIONS), or with nothing
+// else left: for other conditions the status wording would list the grants with no
+// condition, which reads as if every use gave them all.
+const HOISTED_CONDITIONS = [
+  // A count of allies of a job or series, or with an Infusion (not both, which the party
+  // wording doesn't read), IF / ELSE: "if there are 0-2/3+ Dragoon/XIV allies in the party".
+  (conds) => {
+    if (conds.length !== 1 || !/^\s*partyCondition\s*:\s*\{\s*countMatchedByBuddyCondition\s*:/.test(conds[0])) return false;
+    const keys = new Set([...conds[0].matchAll(/(\w+)\s*:/g)].map(m => m[1]));
+    const allowed = ['partyCondition', 'countMatchedByBuddyCondition', 'buddyCondition', 'any', 'isAlive', 'countCondition', 'greaterEqual'];
+    const names = keys.has('anyJobId') || keys.has('anyBuddySeriesId');
+    const attach = keys.has('hasAnyAttachElementByElementIds');
+    return names !== attach && [...keys].every(k => allowed.includes(k) || ['anyJobId', 'anyBuddySeriesId', 'hasAnyAttachElementByElementIds'].includes(k));
+  },
+  // A counter the follow-up raises itself: alternating uses (`remainder: [2, r]`) or a chain
+  // of levels (`greaterEqual: N`), all on one counter: "after 1+3n/2+3n/3+3n uses".
+  (conds, sas) => {
+    const keys = conds.map(c => /^\s*actorCondition\s*:\s*\{\s*generalValue\s*:\s*\{\s*(\w+)\s*:\s*\{\s*stateLevel\s*:\s*\{\s*(?:greaterEqual\s*:\s*\d+|remainder\s*:\s*\[\s*2\s*,\s*[01]\s*\])\s*\}\s*,?\s*\}\s*,?\s*\}\s*,?\s*\}\s*$/.exec(c)?.[1]);
+    return keys.every(k => k && k === keys[0]) && sas.some(sa => sa.levelIncrease?.key === keys[0]);
+  },
+];
+
+function hoistSharedAttacks(sas) {
+  const isAtk = sa => sa.props.hits != null || sa.props.multiplier != null;
+  const sig = sa => JSON.stringify([sa.type, sa.target, sa.targetArgRaw, sa.elements, sa.props]);
+  const out = [];
+  for (let i = 0; i < sas.length; i++) {
+    if (sas[i].controlTypeRaw !== 1) { out.push(sas[i]); continue; }
+    let depth = 0, end = -1;
+    const heads = [];
+    for (let j = i; j < sas.length && end < 0; j++) {
+      const raw = sas[j].controlTypeRaw;
+      if (raw === 1 && depth++ === 0) heads.push(j);
+      else if ((raw === 2 || raw === 3) && depth === 1) heads.push(j);
+      else if (raw === 4 && --depth === 0) end = j;
+    }
+    if (end < 0) { out.push(...sas.slice(i)); break; }
+    const block = sas.slice(i, end + 1);
+    const bodies = heads.map((h, k) => sas.slice(h + 1, heads[k + 1] ?? end));
+    // One attack in each branch, outside any inner block, and none inside one.
+    const atks = bodies.map(body => {
+      let d = 0;
+      const top = body.filter(sa => { const raw = sa.controlTypeRaw; if (raw === 1) d++; if (raw === 4) d--; return d === 0 && raw === 0 && isAtk(sa); });
+      return top.length === 1 && body.filter(isAtk).length === 1 ? top[0] : null;
+    });
+    const shared = sas[heads[heads.length - 1]].controlTypeRaw === 3 && heads.length > 1
+      && atks.every(a => a && sig(a) === sig(atks[0]));
+    const nothingElse = bodies.every(body => body.every(sa => atks.includes(sa)));
+    const conds = heads.slice(0, -1).map(h => sas[h].conditionArg ?? '');
+    // A branch left with nothing (a grant on every second use only) has no wording yet.
+    const everyBranch = bodies.every(body => body.some(sa => !atks.includes(sa) && (sa.controlTypeRaw ?? 0) === 0 && sa.statuses.length && !sa.levelIncrease && !sa.levelSet));
+    if (!shared || !(nothingElse || (everyBranch && HOISTED_CONDITIONS.some(worded => worded(conds, sas))))) { out.push(...block); i = end; continue; }
+    const kept = atks[0];
+    if (nothingElse) { out.push(kept); i = end; continue; }
+    const dropped = new Set(atks.slice(1).map(a => a.processOrder));
+    const rest = block.filter(sa => !atks.includes(sa)).map(sa => {
+      const m = /processOrder\s*:\s*(\d+)/.exec(sa.targetArgRaw ?? '');
+      return m && dropped.has(Number(m[1])) ? { ...sa, targetArgRaw: sa.targetArgRaw.replace(m[0], `processOrder: ${kept.processOrder}`) } : sa;
+    });
+    out.push(kept, ...rest);
+    i = end;
+  }
+  return out;
+}
+
 function parseAbility(ability, allAbilities, parsedSet) {
   if (parsedSet.has(ability.ability_id)) return null;
   parsedSet.add(ability.ability_id);
@@ -608,6 +862,7 @@ function parseAbility(ability, allAbilities, parsedSet) {
     result.statuses.push(...statuses.map(s => ({
       ...s,
       target: 'default',
+      fromAbility: true,
       hitChance: chance,
       autoHit: chance === 998,
     })));
@@ -623,6 +878,7 @@ function parseAbility(ability, allAbilities, parsedSet) {
       const rawVal = opts[argKey];
       if (rawVal === undefined || rawVal === '' || rawVal === null) continue;
       const numVal = Number(rawVal);
+      const statusesBefore = result.statuses.length;
 
       switch (argType) {
         case 'damageFactor':
@@ -813,10 +1069,43 @@ function parseAbility(ability, allAbilities, parsedSet) {
           break;
         case 'relatedAbilityId':
           break; // Not used by the action (see ACTION_ARG_SUPPLEMENTS 226).
+        case 'ignoreFailedAbilities':
+        case 'supporterEffectAbilityNum':
+          break; // How action 245 runs its abilities, not what they do.
+        case 'continuedAbilityId': {
+          // Action 245's later abilities. One that only plays an animation (sub-action type 1,
+          // in IF blocks) adds nothing; anything else isn't described yet, so it's flagged.
+          const sub = numVal > 0 ? allAbilities.find(a => a.ability_id == rawVal) : null;
+          const animationOnly = sub && (sub.sub_actions ?? []).every(sa => ['0', '1'].includes(String(sa.type))) && !Number(sub.options?.status_ailments_id);
+          if (numVal > 0 && !animationOnly) DB.unreadContinuations.set(rawVal, sub ? 'does more than play an animation' : 'isn\'t in the paste');
+          break;
+        }
         default:
           if (rawVal && rawVal !== '0') result.unknownArgs.push({ type: argType, value: rawVal });
       }
+      // A template status ("ATK and MAG +X%") takes its value from the arg after it, labelled
+      // rate or amount: action 170's arg2/arg3, action 77's id/amount pairs (docs/decisions.md
+      // "Template statuses").
+      if (result.statuses.length > statusesBefore && /^(rate|amount)$/.test(formula[`arg${argNum + 1}`] ?? '')) {
+        const value = Number(opts[`arg${argNum + 1}`]);
+        if (value) for (const s of result.statuses.slice(statusesBefore)) s.value = value;
+      }
     }
+    // The ability's own status takes the action's rate (battle.js: statusAilmentsOptions.boost.rate),
+    // as in PhysicalAttackMultiAndCustomParamAndSelfSaAction: "[ATK and MAG -50%]".
+    if (result.props.rate != null && Number(result.props.rate)) {
+      for (const s of result.statuses) if (s.fromAbility && s.value == null && /X%/.test(s.commonName ?? '')) s.value = Number(result.props.rate);
+    }
+    // A lowered stat on an attack is the enemy's ("[ATK and MAG -50%]" on Break Shot's target); the
+    // ability's other status can be the user's own mode (Brave Mode, Burst Mode), so only debuffs
+    // move (docs/decisions.md "Template statuses").
+    if (DB.targetSegment[opts.target_segment] === 'OPPONENT') {
+      const enemyTarget = DB.targetRange[opts.target_range] === 'ALL' ? 'OPPONENT_ALL' : 'OPPONENT_SINGLE';
+      for (const s of result.statuses) if (s.fromAbility && s.value < 0) s.target = enemyTarget;
+    }
+    // The same template status from status_ailments_id, without its value: the one with it wins.
+    const valued = new Set(result.statuses.filter(s => s.value != null).map(s => s.id));
+    if (valued.size) result.statuses = result.statuses.filter(s => s.value != null || !valued.has(s.id));
   }
 
   // Collect action args for display: scan all opts.arg1..arg30 with non-zero values.
@@ -877,6 +1166,7 @@ function parseAbility(ability, allAbilities, parsedSet) {
         partyCondition: null,
         elements:       [],
         statuses:       [],
+        removes:        [], // HEAL_SA: the statuses (or ESNA/DISPEL groups) it removes
         props:          {},
         synchroConditions: [],
       };
@@ -890,6 +1180,10 @@ function parseAbility(ability, allAbilities, parsedSet) {
             } else {
               sub.props.multiplier = Number(v) / 100;
             }
+            break;
+          case 'fixedValue':
+            // HEAL_HP (type 7) with a set amount: "restores 1000 HP to all allies".
+            if (sub.type === 'HEAL_HP' || String(sa.type) === '7') sub.props.healFixed = Number(v);
             break;
           case 'factorForHealHp':
             // HEAL_HP_OR_HEAL_DEATH (type 12): heals the living and revives the KO'd.
@@ -915,7 +1209,10 @@ function parseAbility(ability, allAbilities, parsedSet) {
           case 'saId':
           case 'saIds': {
             const ids = Array.isArray(v) ? v : [v];
-            sub.statuses.push(...resolveStatuses(ids.map(Number)));
+            // HEAL_SA removes them: "removes [Dual Awoken Holy Mode I (Cecil (Paladin))]" on a
+            // Dual Shift (docs/decisions.md "Removed statuses").
+            if (sub.type === 'HEAL_SA') sub.removes.push(...ids.map(Number));
+            else sub.statuses.push(...resolveStatuses(ids.map(Number)));
             break;
           }
           case 'shouldHitForcely':
@@ -983,8 +1280,16 @@ function parseAbility(ability, allAbilities, parsedSet) {
         }
       }
 
+      // Sets a counter: `option: { key: treasureRush, stateLevel: 0 }` (Treasure Rush starts
+      // its cycle again after its top tier), or the same in a list, `option: [{ key:
+      // dDvineBreak, stateLevel: 0, maxLevel: 3, … }]` (Meliadoul's Dual Divine Break). Read
+      // from the text, as for DB.counterStarts.
+      const set = /\bkey\s*:\s*(\w+)[^}]*?\bstateLevel\s*:\s*(\d+)/.exec(sa.arg ?? '');
+      if (set && !/increaseLevel/.test(sa.arg)) sub.levelSet = { key: set[1], level: Number(set[2]) };
+
       result.subActions.push(sub);
     }
+    result.subActions = hoistSharedAttacks(result.subActions);
   }
 
   // For EXTRA_ZETSUGI soul strikes, store the personal (hero) ability IDs from
@@ -1022,7 +1327,32 @@ function elemDisplayName(id) {
 }
 
 // ─── Effects text generator ──────────────────────────────────────────────────
+// Who a target label's effect lands on, for the card data: "enemy", "party" or "self".
+// Null when the label doesn't say (no label).
+function bandOfTargetLabel(label) {
+  if (!label) return null;
+  if (/\benem|\bon enem/.test(label)) return 'enemy';
+  if (/\bto (the )?user\b|\bto self\b/.test(label)) return 'self';
+  return 'party';
+}
+
+// The band of the first target a clause names: for a clause that joins several
+// ("[A] to the user/[B] to all allies if …"), the card puts it where it starts.
+function firstBandInText(text) {
+  const m = /\b(?:to|on) (the user|user|self|enem\w*|all|single ally|the lowest)/.exec(String(text));
+  if (!m) return null;
+  return /^(the user|user|self)$/.test(m[1]) ? 'self' : /^enem/.test(m[1]) ? 'enemy' : 'party';
+}
+
 function generateEffectsText(parsed) {
+  return generateEffects(parsed).text;
+}
+
+// The Effects text, and the same text in parts for the card data: one part per segment
+// (per clause where one segment joins several), each with the band it lands on ("enemy",
+// "party", "self", or "unknown") and attack: true on attacks. The text is unchanged by
+// the parts: they're recorded beside it.
+function generateEffects(parsed) {
 
   // ── Shared utilities ──
 
@@ -1036,7 +1366,7 @@ function generateEffectsText(parsed) {
   // all enemies are "group" attacks, and "(x each)" is only used for more than one hit.
   // Ranged, piercing and jump come between the two, in that order: "single ranged jump attacks".
   function attackNoun(sa, hits) {
-    const kind = sa?.target === 'OPPONENT_ALIVE_ALL' ? 'group' : 'single';
+    const kind = sa?.target === 'OPPONENT_ALIVE_ALL' ? 'group' : sa?.random ? 'random' : 'single';
     const words = [kind, sa?.props?.ranged && 'ranged', sa?.props?.piercing && 'piercing', sa?.props?.jump && 'jump'].filter(Boolean);
     return `${words.join(' ')} ${hits === 1 ? 'attack' : 'attacks'}`;
   }
@@ -1059,7 +1389,9 @@ function generateEffectsText(parsed) {
 
   // Best available display name for a status object
   function statusName(s) {
-    return s.commonName ?? s.codedName ?? `STATUS_${s.id}`;
+    const name = s.commonName ?? s.codedName ?? `STATUS_${s.id}`;
+    // A template status with its value: "ATK and MAG +X%" at -40 is "ATK and MAG -40%".
+    return s.value != null ? name.replace(/([+-]?)X(?=%)/, (m, sign) => `${sign || s.value < 0 ? (s.value < 0 ? '-' : '+') : ''}${Math.abs(s.value)}`) : name;
   }
 
   // True for mode-level tracker statuses that don't belong in a plain effects line
@@ -1279,6 +1611,10 @@ function generateEffectsText(parsed) {
   // ── Main logic ──
 
   const segs = [];
+  // Card data: segParts[i] is segs[i]'s parts. A part without text takes the segment's.
+  const segParts = [];
+  const pushSeg = (text, band, extra) => { segs.push(text); segParts.push([{ band: band ?? 'unknown', ...extra }]); };
+  const pushParts = (text, parts) => { segs.push(text); segParts.push(parts.map(pt => ({ ...pt, band: pt.band ?? 'unknown' }))); };
 
   const wrappedLabels = new Set(['arg1', '_getFirstAbilityId', 'wrappedAbilityId', 'abilityId', 'defaultAbility', 'defaultAbilityId', 'burstAbilityArgs', 'crystalForceAbilityId']);
   const wrapped  = parsed.subAbilities.find(s => wrappedLabels.has(s._label));
@@ -1305,10 +1641,87 @@ function generateEffectsText(parsed) {
   // Every such chain in a sub-action list, at any depth, as { start, end, tiers }: tiers
   // in ascending rank, each { rank, sas } with only the branch's own sub-actions (nested
   // blocks included). Chains without an ELSE or with a non-rank branch are skipped.
-  function rankChains(sas) {
+  const rankChains = sas => tierChains(sas, rankOf, 1);
+  // A follow-up that ramps with its own uses checks a counter it raises itself after the
+  // check: `actorCondition: { generalValue: { <key>: { stateLevel: { greaterEqual: N } } } }`,
+  // highest first, the ELSE being level 0 (the first use). Ramza's Dおうえん (31543551) grants
+  // 60%/80%/100% Critical this way (docs/decisions.md "Grants that ramp with uses").
+  const useCounterOf = cond => {
+    const m = /^\s*actorCondition\s*:\s*\{\s*generalValue\s*:\s*\{\s*(\w+)\s*:\s*\{\s*stateLevel\s*:\s*\{\s*greaterEqual\s*:\s*(\d+)\s*\}\s*,?\s*\}\s*,?\s*\}\s*,?\s*\}\s*$/.exec(cond ?? '');
+    return m ? { key: m[1], level: Number(m[2]) } : null;
+  };
+  // A follow-up that alternates between two grants checks the parity of a counter it raises
+  // itself after the check: `stateLevel: { remainder: [2, r] }`. The counter starts at 0, so
+  // the first use takes the IF branch when r is 0 and the ELSE branch when r is 1. Mog's
+  // Dモグサルサ (31543782) does this (docs/decisions.md "Grants that alternate with uses").
+  const alternationOf = (cond, sas) => {
+    const m = /^\s*actorCondition\s*:\s*\{\s*generalValue\s*:\s*\{\s*(\w+)\s*:\s*\{\s*stateLevel\s*:\s*\{\s*remainder\s*:\s*\[\s*2\s*,\s*([01])\s*\]\s*\}\s*,?\s*\}\s*,?\s*\}\s*,?\s*\}\s*$/.exec(cond ?? '');
+    if (!m || !sas.some(sa => sa.levelIncrease?.key === m[1])) return null;
+    // From an odd start (set by the soul break), the first use takes the other branch.
+    return { ifFirst: (m[2] === '0') !== Boolean((DB.counterStarts?.get(m[1]) ?? 0) % 2) };
+  };
+  // Such chains whose branches all check the same counter, which the sub-actions raise.
+  function useChains(sas) {
+    const raised = new Set(sas.filter(sa => sa.levelIncrease?.key).map(sa => sa.levelIncrease.key));
+    return tierChains(sas, cond => useCounterOf(cond)?.level ?? null, 0).filter(c => {
+      const keys = new Set(sas.slice(c.start, c.end).filter(sa => sa.controlTypeRaw === 1 || sa.controlTypeRaw === 2).map(sa => useCounterOf(sa.conditionArg)?.key));
+      return keys.size === 1 && raised.has([...keys][0]);
+    });
+  }
+  // What each use of a follow-up gets from a use chain, played out from where the soul break
+  // sets the counter (DB.counterStarts, else 0) through the sub-actions that raise it or set
+  // it back, before or after the check. `keyOf(tier)` says which tiers read the same (the
+  // same attack, the same grant). Returns { steps, label }: `steps` are the tiers in the
+  // order the uses reach them, one per change, and `label` is "after 1/2-3/4+ uses" when
+  // the uses settle on the last one, or "after 1+3n/2+3n/3+3n uses" when they cycle from
+  // the first use. Null for any other pattern. A tier the uses never reach is left out
+  // (Cloud (Dark)'s Roaring chase starts at 1 and rises before the check, so its first use
+  // already has the middle cap); Meliadoul's Dual Divine Break starts at 1 and sets its
+  // counter back to 0 at the top tier, so it cycles through its three debuffs.
+  function useSequence(chain, sas, keyOf) {
+    const key = useCounterOf(sas[chain.start].conditionArg)?.key;
+    if (!key) return null;
+    let level = DB.counterStarts?.get(key) ?? 0;
+    const step = sa => {
+      if (sa.levelSet?.key === key) level = sa.levelSet.level;
+      if (sa.levelIncrease?.key === key) level += sa.levelIncrease.by;
+    };
+    const USES = 24;
+    const seq = [];
+    for (let use = 0; use < USES; use++) {
+      for (let i = 0; i < sas.length; i++) {
+        if (i === chain.start) {
+          const tier = [...chain.tiers].reverse().find(t => t.rank <= level) ?? chain.tiers[0];
+          seq.push(tier);
+          tier.sas.forEach(step);
+          i = chain.end;
+        } else if ((sas[i].controlTypeRaw ?? 0) === 0) step(sas[i]);
+      }
+    }
+    const keys = seq.map(keyOf);
+    // Settles: each tier once, in a run, and the last one from then on.
+    const runs = keys.map((k, u) => ({ k, u })).filter((x, u) => u === 0 || x.k !== keys[u - 1]);
+    if (new Set(runs.map(r => r.k)).size === runs.length && runs[runs.length - 1].u < USES / 2) {
+      const parts = runs.map((r, j) => {
+        const from = r.u + 1, to = runs[j + 1]?.u;
+        if (to == null) return `${from}+`;
+        return to > from ? `${from}-${to}` : `${from}`;
+      });
+      return { steps: runs.map(r => seq[r.u]), label: `after ${parts.join('/')} uses` };
+    }
+    // Cycles from the first use through distinct tiers.
+    for (let p = 2; p <= chain.tiers.length; p++) {
+      if (new Set(keys.slice(0, p)).size === p && keys.every((k, u) => k === keys[u % p])) {
+        return { steps: seq.slice(0, p), label: `after ${keys.slice(0, p).map((_, k) => `${k + 1}+${p}n`).join('/')} uses` };
+      }
+    }
+    return null;
+  }
+  // Every IF / ELSE IF … / ELSE chain whose branches all pass tierOf (the ELSE is elseTier).
+  function tierChains(sas, tierOf, elseTier) {
     const chains = [];
     for (let i = 0; i < sas.length; i++) {
-      if ((sas[i].controlTypeRaw ?? 0) !== 1 || rankOf(sas[i].conditionArg) == null) continue;
+      if ((sas[i].controlTypeRaw ?? 0) !== 1 || tierOf(sas[i].conditionArg) == null) continue;
       let depth = 0, end = -1;
       const heads = [];
       for (let j = i; j < sas.length; j++) {
@@ -1319,11 +1732,11 @@ function generateEffectsText(parsed) {
       }
       if (end < 0) continue;
       const branches = heads.map((h, k) => ({ head: sas[h], sas: sas.slice(h + 1, heads[k + 1] ?? end) }));
-      const ranks = branches.map(b => (b.head.controlTypeRaw === 3 ? null : rankOf(b.head.conditionArg)));
+      const ranks = branches.map(b => (b.head.controlTypeRaw === 3 ? null : tierOf(b.head.conditionArg)));
       const last = branches[branches.length - 1];
       if (last.head.controlTypeRaw !== 3 || ranks.slice(0, -1).some(r => r == null)) continue;
-      ranks[ranks.length - 1] = 1;
-      if (Math.min(...ranks.slice(0, -1)) <= 1) continue;
+      ranks[ranks.length - 1] = elseTier;
+      if (Math.min(...ranks.slice(0, -1)) <= elseTier) continue;
       chains.push({ start: i, end, tiers: branches.map((b, k) => ({ rank: ranks[k], sas: b.sas })).sort((a, b) => a.rank - b.rank) });
       i = end;
     }
@@ -1354,6 +1767,98 @@ function generateEffectsText(parsed) {
   // Known controlTypeRaw values: 1=IF, 2=ELSE_IF, 3=ELSE, 4=ENDIF.
   // Tracks nesting depth to find top-level IF blocks that contain attacks.
   // Returns the first such block (skipping blocks with no attack sub-actions, e.g. isNormalRegistered guards).
+  // An IF / ELSE IF … / ELSE whose branches make the same attack with different hit counts or
+  // caps: "5/15 single attacks (0.60 each) every 1+2n/2+2n uses", as the sheet writes them
+  // (docs/decisions.md "Hit counts that change with a condition"). The counts go in the order
+  // the label reads. Null when the branches differ in anything else, or the condition has no
+  // known wording.
+  function hitCountTiers(condAtk, sas, exec) {
+    const { ifAtk, elseIfAtks = [], elseAtk, conditionArg } = condAtk;
+    const atks = [ifAtk, ...elseIfAtks.map(e => e.atk), elseAtk];
+    if (!elseAtk || atks.some(a => !a)) return null;
+    const perHit = atks.map(a => resolvePerHit(a, exec));
+    const hitsOf = a => a.props.hits ?? 1;
+    if (perHit.some(f => f == null || Math.abs(f - perHit[0]) > 0.001)) return null;
+    if (new Set(atks.map(a => JSON.stringify([...a.elements].sort()))).size > 1 || new Set(atks.map(a => attackNoun(a, 2))).size > 1) return null;
+    if (new Set(atks.map(hitsOf)).size === 1 && new Set(atks.map(atkCap)).size === 1) return null;
+    const start = sas.findIndex(sa => (sa.controlTypeRaw ?? 0) === 1 && sa.conditionArg === conditionArg);
+    const block = start < 0 ? null : tierChains(sas.slice(start), () => 0, -1)[0];
+    if (!block) return null;
+    // What each branch grants besides its attack, by target.
+    const grantsOf = atk => {
+      const tier = block.tiers.find(t => t.sas.includes(atk));
+      const byT = new Map();
+      for (const sa of tier?.sas ?? []) {
+        if ((sa.controlTypeRaw ?? 0) !== 0 || sa.levelIncrease || sa.levelSet) continue;
+        for (const st of sa.statuses.filter(x => !isLevelTracker(x))) {
+          const t = targetLabel(resolvedTarget(sa, sas));
+          if (!byT.has(t)) byT.set(t, []);
+          byT.get(t).push(st);
+        }
+      }
+      return byT;
+    };
+    const grantKey = atk => JSON.stringify([...grantsOf(atk)].map(([t, sts]) => [t, sts.map(x => x.id ?? x).sort()]).sort());
+    const sameGrants = new Set(atks.map(grantKey)).size === 1;
+    const nested = block.tiers.some(t => t.sas.some(sa => (sa.controlTypeRaw ?? 0) !== 0));
+    // `ordered` are the branches' attacks in the label's order, and `parts` the label's piece
+    // for each: "if the target's Lightning weakness level is " + "0-4"/"5+". Branches that
+    // also grant different statuses (with nothing granted by all of them) get a clause each
+    // with their piece of the condition, as the sheet's Glass Dance has it: "4/8 single
+    // attacks (3.05 each) if the user hasn't/has Icy Vessel, grants [Quick Cast 1] if the
+    // user hasn't Icy Vessel" (Roaring Prompto: "causes [Imperil Lightning 10% (5s)] on
+    // enemy if the target's Lightning weakness level is 0-4"). Labels without pieces (use
+    // chains) only take branches that grant the same.
+    const result = (ordered, label, parts) => {
+      const base = { hits: ordered.map(hitsOf), caps: ordered.map(atkCap), atk: elseAtk, perHit: perHit[0], label: parts ? `${label[0]}${parts.join('/')}${label[1]}` : label, grants: [], grantBands: [] };
+      if (sameGrants) return base;
+      const all = ordered.map(grantsOf);
+      const shared = all.some(byT => [...byT].some(([t, sts]) => sts.some(st => all.every(o => (o.get(t) ?? []).some(x => (x.id ?? x) === (st.id ?? st))))));
+      if (!parts || nested || shared) return null;
+      ordered.forEach((atk, k) => {
+        for (const [t, sts] of all[k]) {
+          const names = joinWithAnd(sts.map(st => `[${statusName(st)}]`));
+          const when = ` ${label[0]}${parts[k]}${label[1]}`;
+          base.grants.push(t.includes('enem') ? `Causes ${names}${t.replace(' to ', ' on ')}${when}` : `Grants ${names}${t}${when}`);
+          base.grantBands.push(t.includes('enem') ? 'enemy' : bandOfTargetLabel(t));
+        }
+      });
+      return base;
+    };
+    const two = !elseIfAtks.length;
+    // Alternating uses: the counter rises after the check.
+    const alt = two ? alternationOf(conditionArg, sas) : null;
+    if (alt) return result(alt.ifFirst ? [ifAtk, elseAtk] : [elseAtk, ifAtk], ['every ', ' uses'], ['1+2n', '2+2n']);
+    // Uses of the follow-up itself: "after 1/2/3+ uses".
+    const chain = useChains(sas).find(c => sas[c.start].conditionArg === conditionArg);
+    if (chain) {
+      // Played out from the counter's start: "after 1/2/3+ uses", or "after 1+3n/2+3n/3+3n
+      // uses" when the top tier sets the counter back (Treasure Rush).
+      const atkOf = t => t.sas.find(sa => sa.props.hits != null || sa.props.multiplier != null);
+      const uses = useSequence(chain, sas, t => { const a = atkOf(t); return a ? `${hitsOf(a)}|${atkCap(a)}` : null; });
+      const tierAtks = uses?.steps.map(atkOf);
+      if (tierAtks?.length > 1 && tierAtks.every(Boolean)) return result(tierAtks, uses.label);
+    }
+    if (!two) return null;
+    // The target's weakness: `actorCondition: { elementDefAttributeLv: { elementType, LvCondition:
+    // { lessEqual: -5 }, isWeaknessMax: true } }` passes at weakness level 5 or deeper, or when
+    // the target is already at its maximum weakness (deeper still). Read from the raw text:
+    // parseDenaArg doesn't take its inline objects and trailing commas.
+    const flat = String(conditionArg ?? '').replace(/\s+/g, ' ');
+    const weak = /^\s*actorCondition: \{ elementDefAttributeLv: \{ elementType: (\d+),? LvCondition: \{ lessEqual: -(\d+) \},?(?: isWeaknessMax: true,?)? \} \}\s*$/.exec(flat);
+    if (weak) {
+      const el = fmtElement(DB.elementTypes[Number(weak[1])] ?? '');
+      const n = Number(weak[2]);
+      if (el && n > 0) return result([elseAtk, ifAtk], [`if the target's ${el} weakness level is `, ''], [n === 1 ? '0' : `0-${n - 1}`, `${n}+`]);
+    }
+    // A status effect on the user: `actorCondition: { hasAnySaEffectTypes: [<DOOM>] }`.
+    const types = /^\s*actorCondition: \{ hasAnySaEffectTypes: \[\s*(\d+)\s*\],? \}\s*$/.exec(flat);
+    if (types && Number(types[1]) === DB.game.conf?.STATUS_AILMENTS_PARAM_EFFECT_TYPE?.DOOM) {
+      return result([elseAtk, ifAtk], ['if the user ', ' Doom'], ["doesn't have", 'has']);
+    }
+    return null;
+  }
+
   function findConditionalAtk(sas) {
     const isAtk = sa => sa.props.hits != null || sa.props.multiplier != null;
     let depth = 0, blockStart = -1, blockElse = -1, elseIfStarts = [];
@@ -1469,6 +1974,15 @@ function generateEffectsText(parsed) {
     return { label: `${pctStr}${elemName} Elemental Buff` };
   }
 
+  // A weapon skill's check of its own critical chance, made when it's queued
+  // (ACTOR_CONDITION_WHEN_REGISTER_ABILITY with abilityCondition.criticalRate): Kain's, Yda's
+  // and Rikku's. Returns 'the user has 100% critical rate' or null, as the sheet's Flowing
+  // Slash+ row words it (docs/decisions.md "Weapon skill Gold conditions").
+  function parseCriticalRateLabel(condArgStr) {
+    const m = /criticalRate\s*:\s*\{\s*numberCondition\s*:\s*\{\s*greaterEqual\s*:\s*(\d+)\s*\}\s*,?\s*\}/.exec(condArgStr ?? '');
+    return m ? `the user has ${m[1]}% critical rate` : null;
+  }
+
   // Parse stateLevel.equal condition → number of uses before trigger.
   // stateLevel.equal: N means the counter == N when the check fires; since the counter
   // increments AFTER the check, the condition is true on use (N+1).
@@ -1477,6 +1991,22 @@ function generateEffectsText(parsed) {
     const m = condArgStr.match(/stateLevel\s*:\s*\{[^}]*equal\s*:\s*(\d+)/);
     if (!m) return null;
     return Number(m[1]) + 1;
+  }
+
+  // A follow-up that checks how many times it has been cast: `actorCondition: { generalValue:
+  // { <key>: { abilityDoneCount: { remainder: [n, n-1] } } } }`, where <key> is a status's
+  // COUNT_ABILITY_DONE counter of this ability. The counter starts at 0 when the status is set
+  // and goes up after each cast, so cast k sees k-1 and the check passes on casts n, 2n, 3n…:
+  // "every third cast" (Barnabas's 斬一閃, 31547413; docs/decisions.md "Grants on every Nth
+  // cast"). Returns the ordinal ("second", "third", …), or null.
+  function everyNthCastOf(condArgStr, abilityId) {
+    const m = /^\s*actorCondition\s*:\s*\{\s*generalValue\s*:\s*\{\s*(\w+)\s*:\s*\{\s*abilityDoneCount\s*:\s*\{\s*remainder\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]\s*\}\s*,?\s*\}\s*,?\s*\}\s*,?\s*\}\s*$/.exec(condArgStr ?? '');
+    if (!m || Number(m[3]) !== Number(m[2]) - 1) return null;
+    const countDone = DB.game?.conf?.STATUS_AILMENTS_PARAM_EFFECT_TYPE?.COUNT_ABILITY_DONE;
+    const counts = Object.values(DB.game?.statusParams ?? {}).some(p => (p?.effects ?? []).some(e =>
+      e.type === countDone && e.generalValueKey === m[1] && String(e.abilityCondition?.abilityId) === String(abilityId)
+      && Object.keys(e.abilityCondition).length === 1));
+    return counts ? ({ 2: 'second', 3: 'third', 4: 'fourth', 5: 'fifth' })[m[2]] ?? null : null;
   }
 
   // Detect a nested conditional:
@@ -1838,7 +2368,43 @@ function generateEffectsText(parsed) {
   const hpCosts = execHpCosts(exec.subActions);
   const hpStr   = hpCosts.length ? ` and damages the user for ${hpCosts.join(', ')}` : '';
 
-  if (nestedCondAtk) {
+  // A nested conditional whose second level doesn't change the attack: one ATK/MAG (or
+  // MAG/MND) pair, written once. Either the stat check is outside and each side's inner
+  // branches (an Infusion's element) hit alike, as in TPMAX: Gogo (VI), or an Infusion check
+  // is outside and both sides hold the same stat check, as in TPMAX: Kurasame. Null when
+  // the inner condition is a use count, or the values differ (docs/decisions.md "Hybrid
+  // attacks with an Infusion check").
+  function nestedStatPair(nested) {
+    const { ifBranchCondAtk: inIf, elseBranchCondAtk: inElse, outerConditionArg } = nested;
+    if (parseStateConditionLabel(inIf.conditionArg) || parseStateConditionLabel(inElse.conditionArg)) return null;
+    const near = (a, b) => a != null && b != null && Math.abs(a - b) < 0.001;
+    const alike = (a, b) => a && b && near(resolvePerHit(a, exec), resolvePerHit(b, exec))
+      && atkCap(a) === atkCap(b) && (a.props.hits ?? 1) === (b.props.hits ?? 1);
+    const branchAtks = ca => [ca.ifAtk, ...ca.elseIfAtks.map(e => e.atk), ca.elseAtk].filter(Boolean);
+    const oneAtk = ca => { const atks = branchAtks(ca); return atks.length && atks.every(a => alike(a, atks[0])) ? atks[0] : null; };
+    const outerStat = parseStatComparisonLabel(outerConditionArg);
+    if (outerStat) {
+      // Outer IF: the second stat is higher (MAG over ATK); outer ELSE: the first.
+      const lower = oneAtk(inElse), higher = oneAtk(inIf);
+      return lower && higher ? { lower, higher, statLabel: outerStat } : null;
+    }
+    const innerStat = parseStatComparisonLabel(inIf.conditionArg);
+    if (!innerStat || innerStat !== parseStatComparisonLabel(inElse.conditionArg)) return null;
+    if (!inIf.ifAtk || !inIf.elseAtk || inIf.elseIfAtks.length || inElse.elseIfAtks.length) return null;
+    if (!alike(inIf.ifAtk, inElse.ifAtk) || !alike(inIf.elseAtk, inElse.elseAtk)) return null;
+    return { lower: inIf.elseAtk, higher: inIf.ifAtk, statLabel: innerStat };
+  }
+  const statPair = nestedCondAtk ? nestedStatPair(nestedCondAtk) : null;
+
+  if (statPair) {
+    // "One group attack (10.00 or 34.60) capped at 199999 based on ATK and MAG"
+    const { lower, higher, statLabel } = statPair;
+    const hits = lower.props.hits ?? higher.props.hits ?? 1;
+    const [capLow, capHigh] = [atkCap(lower), atkCap(higher)];
+    const capStr = capLow !== capHigh ? ` capped at ${capLow}/${capHigh}` : (capLow !== 9999 ? ` capped at ${capLow}` : '');
+    pushSeg(`${hitsWord(hits)} ${attackNoun(lower, hits)}${perHitText(hits, `${resolvePerHit(lower, exec).toFixed(2)} or ${resolvePerHit(higher, exec).toFixed(2)}`)}${capStr} based on ${statLabel}${hpStr}`, 'enemy', { attack: true });
+
+  } else if (nestedCondAtk) {
     // Nested conditional: outer stat comparison (atk<mnd) with inner use-count IF in both branches.
     // "N attacks (atkBase/atkBoost or mndBase/mndBoost each) capped at X/Y after L1/L2 uses based on A and B"
     const { ifBranchCondAtk, elseBranchCondAtk, outerConditionArg } = nestedCondAtk;
@@ -1869,7 +2435,7 @@ function generateEffectsText(parsed) {
     const capStr    = boostCap !== baseCap ? ` capped at ${baseCap}/${boostCap}` : (baseCap !== 9999 ? ` capped at ${baseCap}` : '');
     const afterStr  = usageLabel ? ` after ${usageLabel.elseLabel}/${usageLabel.ifLabel} uses` : '';
     const basedStr  = statLabel  ? ` based on ${statLabel}` : '';
-    segs.push(`${hitsWord(hits)} ${atkWord}${perHitStr}${capStr}${afterStr}${basedStr}${hpStr}`);
+    pushSeg(`${hitsWord(hits)} ${atkWord}${perHitStr}${capStr}${afterStr}${basedStr}${hpStr}`, 'enemy', { attack: true });
 
   } else if (condAtk) {
     // Simple two-branch (or multi-branch) conditional: factor/cap difference, or element difference (same factor)
@@ -1904,10 +2470,19 @@ function generateEffectsText(parsed) {
     const rankAtks = rankChain?.tiers.map(t => t.sas.find(sa => sa.props.hits != null || sa.props.multiplier != null));
     const rankPerHit = rankAtks?.every(Boolean) && new Set(rankAtks.map(a => a.props.hits ?? 1)).size === 1
       ? rankAtks.map(a => resolvePerHit(a, exec)) : null;
-    if (rankPerHit?.every(f => f != null)) {
+    const hitTiers = rankPerHit ? null : hitCountTiers(condAtk, exec.subActions, exec);
+    if (hitTiers) {
+      // "5/15 single attacks (0.60 each) every 1+2n/2+2n uses", "One single attack (3.36)
+      // capped at 49999/69999/89999 after 1/2/3+ uses".
+      const most = Math.max(...hitTiers.hits);
+      const sameHits = new Set(hitTiers.hits).size === 1;
+      const caps = new Set(hitTiers.caps).size > 1 ? ` capped at ${hitTiers.caps.join('/')}` : hitTiers.caps[0] !== 9999 ? ` capped at ${hitTiers.caps[0]}` : '';
+      pushSeg(`${sameHits ? hitsWord(most) : hitTiers.hits.join('/')} ${attackNoun(hitTiers.atk, most)}${perHitText(most, hitTiers.perHit.toFixed(2))}${caps} ${hitTiers.label}${hpStr}`, 'enemy', { attack: true });
+      hitTiers.grants.forEach((g, k) => pushSeg(g, hitTiers.grantBands[k]));
+    } else if (rankPerHit?.every(f => f != null)) {
       const caps = rankAtks.map(atkCap);
       const capStr = new Set(caps).size > 1 ? ` capped at ${caps.join('/')}` : (caps[0] !== 9999 ? ` capped at ${caps[0]}` : '');
-      segs.push(`${hitsWord(hits)} ${atkWord}${perHitText(hits, rankPerHit.map(f => f.toFixed(2)).join('/'))}${capStr} ${rankLabel(rankChain.tiers)}${hpStr}`);
+      pushSeg(`${hitsWord(hits)} ${atkWord}${perHitText(hits, rankPerHit.map(f => f.toFixed(2)).join('/'))}${capStr} ${rankLabel(rankChain.tiers)}${hpStr}`, 'enemy', { attack: true });
     } else if (enLabel && sameFactors && elemsDiffer) {
       // "One Fire/NE or Ice/NE or Lightning/NE single attack (34.60 each) capped at 199,999 based on EnFire or EnIce"
       const fmtEL      = sa => sa?.elements?.map(fmtElement).filter(Boolean).join('/') || 'NE';
@@ -1917,7 +2492,7 @@ function generateEffectsText(parsed) {
       const allEnLabels = [enLabel.label,
         ...elseIfAtks.map(ei => parseEnElementLabel(ei.conditionArg)?.label).filter(Boolean)];
       const capStr = baseCap !== 9999 ? ` capped at ${baseCap}` : '';
-      segs.push(`${hitsWord(hits)} ${elemStrs.join(' or ')} ${atkWord}${perHitStr}${capStr} based on ${allEnLabels.join(' or ')}${hpStr}`);
+      pushSeg(`${hitsWord(hits)} ${elemStrs.join(' or ')} ${atkWord}${perHitStr}${capStr} based on ${allEnLabels.join(' or ')}${hpStr}`, 'enemy', { attack: true });
     } else {
       const perHitStr = boostPerHit != null && basePerHit != null
         ? perHitText(hits, `${basePerHit.toFixed(2)} or ${boostPerHit.toFixed(2)}`)
@@ -1927,7 +2502,7 @@ function generateEffectsText(parsed) {
         : (baseCap !== 9999 ? ` capped at ${baseCap}` : '');
       const afterStr  = condLabel ? ` after ${condLabel.elseLabel}/${condLabel.ifLabel} uses` : '';
       const basedStr  = statLabel ? ` based on ${statLabel}` : (enLabel ? ` based on ${enLabel.label}` : '');
-      segs.push(`${hitsWord(hits)} ${atkWord}${perHitStr}${capStr}${afterStr}${basedStr}${hpStr}`);
+      pushSeg(`${hitsWord(hits)} ${atkWord}${perHitStr}${capStr}${afterStr}${basedStr}${hpStr}`, 'enemy', { attack: true });
     }
 
   } else {
@@ -1935,17 +2510,24 @@ function generateEffectsText(parsed) {
     if (atkSAs.length > 0) {
       const main    = atkSAs[0];
       const condCap = atkSAs.some(sa => sa !== main && sa.props.damageCapBoost && !main.props.damageCapBoost);
-      segs.push(fmtAtk(main, condCap ? 'cap raised at max level' : null, resolvePerHit(main, exec)) + hpStr);
+      pushSeg(fmtAtk(main, condCap ? 'cap raised at max level' : null, resolvePerHit(main, exec)) + hpStr, 'enemy', { attack: true });
     } else {
       const topAtkSAs = parsed.subActions.filter(sa => sa.props.hits != null || sa.props.multiplier != null);
-      if (topAtkSAs.length) segs.push(fmtAtk(topAtkSAs[0], null, resolvePerHit(topAtkSAs[0], parsed)) + hpStr);
+      if (topAtkSAs.length) pushSeg(fmtAtk(topAtkSAs[0], null, resolvePerHit(topAtkSAs[0], parsed)) + hpStr, 'enemy', { attack: true });
+      else {
+        // An attack in the action's own args, not in sub-actions (older soul breaks and the
+        // abilities they wrap: PhysicalAttackMultiAction and its kin): damageFactor is per hit,
+        // barrageNum the hits (docs/decisions.md "Attacks in an action's args").
+        const formulaAtk = formulaAttack(exec) ?? (exec !== parsed ? formulaAttack(parsed) : null);
+        if (formulaAtk) pushSeg(fmtAtk(formulaAtk) + hpStr, 'enemy', { attack: true });
+      }
     }
   }
 
   // ── 1a. Chain: after the attack (LBC), or first when there is none (CSB) ──
   {
     const chain = chainClause(parsed.chain);
-    if (chain) segs.push(chain);
+    if (chain) pushSeg(chain, 'party');
   }
 
   // ── 1b. HEAL_HP sub-actions ──
@@ -1960,19 +2542,32 @@ function generateEffectsText(parsed) {
     // (10/15/25/35/45) at rank 1/2/3/4/5 of the triggering ability". A chain repeated in
     // both branches of another condition (Aria's Tears of the Priestess) is written once.
     const healSource = healSAs.length > 0 ? exec.subActions : parsed.subActions;
-    const rankHealed = new Set(), rankHealTexts = new Set();
+    const rowBand = (() => { const t = targetColumns(parsed).target; return t === 'Self' ? 'self' : /enem/i.test(t) ? 'enemy' : 'party'; })();
+    const healBand = sa => bandOfTargetLabel(targetLabel(sa.target)) ?? (rowBand === 'enemy' ? 'self' : rowBand);
+    const rankHealed = new Set(), rankHealTexts = new Map();
     for (const chain of rankChains(healSource)) {
       const heals = chain.tiers.map(t => t.sas.filter(sa => sa.props.healFactor != null));
       if (!heals.every(h => h.length === 1) || heals.some(h => h[0].props.reviveRate || h[0].props.damageCapBoost)) continue;
       heals.forEach(h => rankHealed.add(h[0]));
-      rankHealTexts.add(`Restores HP (${heals.map(h => h[0].props.healFactor).join('/')}) ${rankLabel(chain.tiers)}`);
+      rankHealTexts.set(`Restores HP (${heals.map(h => h[0].props.healFactor).join('/')}) ${rankLabel(chain.tiers)}`, healBand(heals[0][0]));
     }
-    for (const text of rankHealTexts) segs.push(text);
+    for (const [text, band] of rankHealTexts) pushSeg(text, band);
     for (const hsa of effectiveHealSAs) {
       if (rankHealed.has(hsa)) continue;
       const cap = hsa.props.damageCapBoost ? ` capped at ${9999 + hsa.props.damageCapBoost}` : '';
-      segs.push(`Restores HP (${hsa.props.healFactor})${cap}`);
-      if (hsa.props.reviveRate) segs.push(`removes KO [Raise: ${hsa.props.reviveRate}%]${cap}`);
+      pushSeg(`Restores HP (${hsa.props.healFactor})${cap}`, healBand(hsa));
+      if (hsa.props.reviveRate) pushSeg(`removes KO [Raise: ${hsa.props.reviveRate}%]${cap}`, healBand(hsa));
+    }
+    // Set amounts: "Restores 1000 HP" when it heals the row's own target, "restores 1000 HP
+    // to all allies" (or "to the lowest HP% ally") after an attack (docs/decisions.md "Fixed heals").
+    const fixedSource = exec.subActions.some(sa => sa.props.healFixed != null) ? exec.subActions : parsed.subActions;
+    const rowTarget = targetColumns(parsed).target;
+    for (const hsa of unconditional(fixedSource, sa => sa.props.healFixed != null, sa => `${sa.props.healFixed}|${sa.target}`)) {
+      const { target, autoTarget } = targetLabels(hsa.target);
+      const to = target === rowTarget ? ''
+        : /^Lowest HP% ally$/.test(autoTarget) ? ' to the lowest HP% ally'
+        : targetLabel(hsa.target);
+      pushSeg(`Restores ${hsa.props.healFixed} HP${to}`, healBand(hsa));
     }
   }
 
@@ -1998,7 +2593,7 @@ function generateEffectsText(parsed) {
     if (raw === 4) { blocks.pop(); continue; }
     const level = sa.levelIncrease;
     const name = level && LEVEL_KEY_NAMES[level.key];
-    if (name) segs.push(`increases ${name} level by ${level.by}`);
+    if (name) pushSeg(`increases ${name} level by ${level.by}`, 'self');
     else if (level?.status) {
       const block = blocks.find(b => userHas(b.cond));
       modeLevels.push({ name: statusName(level.status), by: level.by, has: block && userHas(block.cond), inElse: block?.inElse });
@@ -2023,10 +2618,18 @@ function generateEffectsText(parsed) {
       if (sa.props.attachIncreaseLv == null || sa.elements.length === 0) return [];
       const lv       = sa.props.attachIncreaseLv;
       const lvStr    = lv > 1 ? ` ${lv}` : '';
-      const stackStr = sa.props.maxLevel === 5 ? ' with Secondary Stacking'
-                     : sa.props.maxLevel === 3 ? ' with Stacking'
-                     : '';
-      return sa.elements.filter(e => e && e !== 'NE').map(e => ({
+      const stackStr = attachStacking(sa.props.maxLevel);
+      const elems = sa.elements.filter(e => e && e !== 'NE');
+      // Several elements: the one the entry attack dealt, a clause of its own, as on the Soul
+      // Breaks tab ("grants [Attach Fire]/[Attach Water] if entry damage was Fire/Water";
+      // docs/decisions.md "Effects punctuation").
+      if (elems.length > 1) return [{
+        id:              `_attach_${elems.join('_')}`,
+        _clause:         { verb: 'Grants', text: `${elems.map(e => `[Attach ${e}${lvStr}${stackStr}]`).join('/')} if entry damage was ${elems.join('/')}` },
+        _target:         'default',
+        _partyCondition: null,
+      }];
+      return elems.map(e => ({
         id:              `_attach_${e}`,
         commonName:      `Attach ${e}${lvStr}${stackStr}`,
         _target:         'default',
@@ -2052,6 +2655,11 @@ function generateEffectsText(parsed) {
     const activationStatuses = [
       ...parsed.statuses.map(s => ({ ...s, _target: s.target ?? 'default' })),
       ...wrappedStatuses,
+      // The wrapped ability's own arg statuses (an older soul break's attack: [ATK and MAG -50%]
+      // on the enemy, [Attach Earth] to the user).
+      // Their target is in each action's code, not its args: they're the user's, as the soul
+      // break's own are (docs/decisions.md "Statuses in an action's args").
+      ...wrapped.statuses.map(s => ({ ...s, _target: s.target ?? 'default', _partyCondition: null })),
       ...attachLvStatuses,
     ].filter(s => !isLevelTracker(s));
     const seenIds = new Set();
@@ -2073,13 +2681,13 @@ function generateEffectsText(parsed) {
       }
       for (const group of byTargetUnc.values()) {
         const tLabel = targetLabel(group[0]._target);
-        if (group[0]._basedOn) { segs.push(`Grants ${group[0]._text}${tLabel} based on ${group[0]._basedOn}`); continue; }
-        if (group[0]._clause) { segs.push(`${group[0]._clause.verb} ${group[0]._clause.text}`); continue; }
+        if (group[0]._basedOn) { pushSeg(`Grants ${group[0]._text}${tLabel} based on ${group[0]._basedOn}`, bandOfTargetLabel(tLabel)); continue; }
+        if (group[0]._clause) { pushSeg(`${group[0]._clause.verb} ${group[0]._clause.text}`, group[0]._clause.verb === 'Causes' ? 'enemy' : firstBandInText(group[0]._clause.text) ?? bandOfTargetLabel(tLabel)); continue; }
         const statusStr = joinWithAnd(group.map(s => `[${statusName(s)}]`));
         if (tLabel.includes('enem')) {
-          segs.push(`Causes ${statusStr}${tLabel.replace(' to ', ' on ')}`);
+          pushSeg(`Causes ${statusStr}${tLabel.replace(' to ', ' on ')}`, 'enemy');
         } else {
-          segs.push(`Grants ${statusStr}${tLabel}`);
+          pushSeg(`Grants ${statusStr}${tLabel}`, bandOfTargetLabel(tLabel));
         }
       }
 
@@ -2095,14 +2703,15 @@ function generateEffectsText(parsed) {
       }
       for (const [, { cond, byTarget: bt }] of byCondition) {
         const condSuffix = ' ' + formatPartyCondition(cond);
-        const enemyParts = [], allyParts = [];
+        const enemyParts = [], allyParts = [], allyBands = [];
         for (const [tLabel, group] of bt) {
           const statusStr = joinWithAnd(group.map(s => `[${statusName(s)}]`));
           if (tLabel.includes('enem')) enemyParts.push(`${statusStr}${tLabel.replace(' to ', ' on ')}`);
-          else                         allyParts.push(`${statusStr}${tLabel}`);
+          else                         { allyParts.push(`${statusStr}${tLabel}`); allyBands.push(bandOfTargetLabel(tLabel)); }
         }
-        if (enemyParts.length) segs.push(`Causes ${enemyParts.join('/')}${condSuffix}`);
-        if (allyParts.length)  segs.push(`Grants ${allyParts.join('/')}${condSuffix}`);
+        if (enemyParts.length) pushSeg(`Causes ${enemyParts.join('/')}${condSuffix}`, 'enemy');
+        if (allyParts.length)  pushParts(`Grants ${allyParts.join('/')}${condSuffix}`,
+          allyParts.map((pt, k) => ({ band: allyBands[k], text: `Grants ${pt}${condSuffix}` })));
       }
     }
   } else {
@@ -2133,19 +2742,38 @@ function generateEffectsText(parsed) {
     // (500/1000/1500/2000/3000)] at rank 1/2/3/4/5 of the triggering ability". What every
     // rank grants is listed as usual. The sheet leaves out "to all allies" on these (5 rows
     // vs 1; docs/decisions.md "Rank of the triggering ability").
-    let rankClause = null;
-    if (condStat && rankOf(condStat.conditionArg) != null) {
-      const chain = rankChains(exec.subActions).find(c => exec.subActions[c.start].conditionArg === condStat.conditionArg);
-      const grants = chain?.tiers.map(t => t.sas.filter(sa => (sa.controlTypeRaw ?? 0) === 0 && sa.statuses.length && !sa.levelIncrease?.status)
-        .flatMap(sa => sa.statuses.filter(s => !isLevelTracker(s)).map(s => ({ s, target: resolvedTarget(sa, exec.subActions) }))));
+    // Grants that ramp with the follow-up's own uses read the same way, with their target:
+    // "Grants [60% Critical (15s)]/[80% Critical (15s)]/[100% Critical (15s)] to all allies
+    // after 1/2/3+ uses".
+    // A branch's [Increase Status Level] only moves a counter: it isn't a grant to list, and a
+    // branch with nothing else leaves the chain to the IF/ELSE wording.
+    const isCounterStep = s => /^(Increase|Decrease) Status Level$/.test(statusName(s));
+    let rankClause = null, rankBand = null;
+    const byUses = condStat && rankOf(condStat.conditionArg) == null && useCounterOf(condStat.conditionArg) != null;
+    if (condStat && (rankOf(condStat.conditionArg) != null || byUses)) {
+      const chain = (byUses ? useChains : rankChains)(exec.subActions).find(c => exec.subActions[c.start].conditionArg === condStat.conditionArg);
+      const grants = chain?.tiers.map(t => t.sas.filter(sa => (sa.controlTypeRaw ?? 0) === 0 && sa.statuses.length && !sa.levelIncrease?.status && !sa.levelSet)
+        .flatMap(sa => sa.statuses.filter(s => !isLevelTracker(s) && !isCounterStep(s)).map(s => ({ s, target: resolvedTarget(sa, exec.subActions) }))));
       if (grants?.every(g => g.length)) {
         const key = g => `${g.s.id}|${targetLabel(g.target)}`;
         const everyRank = grants[0].filter(g => grants.every(gs => gs.some(x => key(x) === key(g))));
         const differ = grants.map(gs => gs.filter(g => !everyRank.some(x => key(x) === key(g))));
         const targets = new Set(differ.flat().map(g => targetLabel(g.target)));
-        if (differ.every(d => d.length === 1) && targets.size === 1) {
+        // Steps in a row that grant the same status are one: "[125/200% ATB] after 1/2+ uses".
+        // Played out from the counter's start, so a chain that sets its counter back cycles:
+        // "causes [A]/[B]/[C] on enemy after 1+3n/2+3n/3+3n uses".
+        const one = differ.every(d => d.length === 1) && targets.size === 1;
+        const differOf = tier => differ[chain.tiers.indexOf(tier)][0];
+        const uses = one && byUses ? useSequence(chain, exec.subActions, tier => differOf(tier).s.id) : null;
+        if (one && (!byUses || uses)) {
           const t = [...targets][0];
-          rankClause = `${rankNames(differ.map(d => statusName(d[0].s)))}${t === ' to all allies' ? '' : t} ${rankLabel(chain.tiers)}`;
+          rankBand = t.includes('enem') ? 'enemy' : bandOfTargetLabel(t);
+          if (byUses) {
+            const names = rankNames(uses.steps.map(tier => statusName(differOf(tier).s)));
+            rankClause = t.includes('enem') ? `${CAUSES}${names}${t.replace(' to ', ' on ')} ${uses.label}` : `${names}${t} ${uses.label}`;
+          } else {
+            rankClause = `${rankNames(differ.map(d => statusName(d[0].s)))}${t === ' to all allies' ? '' : t} ${rankLabel(chain.tiers)}`;
+          }
           for (const { s, target } of everyRank) {
             const tLabel = targetLabel(target);
             if (!byTarget.has(tLabel)) byTarget.set(tLabel, []);
@@ -2162,51 +2790,91 @@ function generateEffectsText(parsed) {
       if (!byTarget.get(tLabel).some(x => x.id === s.id)) byTarget.get(tLabel).push(s);
     }
     const clauses = [], causes = [];
+    const clauseBands = [];   // card data: clauses[i] lands on clauseBands[i]
+    const clause = (text, band) => { clauses.push(text); clauseBands.push(band); };
     for (const [tLabel, statuses] of byTarget) {
-      if (statuses.length > 0) clauses.push(joinWithAnd(statuses.map(s => `[${statusName(s)}]`)) + tLabel);
+      if (statuses.length > 0) clause(joinWithAnd(statuses.map(s => `[${statusName(s)}]`)) + tLabel, bandOfTargetLabel(tLabel));
     }
-    if (rankClause) clauses.unshift(rankClause);
+    // A rank clause comes first; one by uses stays where the IF block's clause goes.
+    if (rankClause) {
+      if (byUses) clause(rankClause, rankBand);
+      else { clauses.unshift(rankClause); clauseBands.unshift(rankBand); }
+    }
     if (condStat) {
       const statLabel      = parseStatComparisonLabel(condStat.conditionArg)
                              ?? parseEnElementLabel(condStat.conditionArg)?.label;
       const elemBuffLabel  = parseElementAtkAttributeLvLabel(condStat.conditionArg);
-      const ifStr      = condStat.ifStatuses.filter(s => !isLevelTracker(s)).map(s => `[${statusName(s)}]`).join(', ');
+      const critLabel      = parseCriticalRateLabel(condStat.conditionArg);
+      const ifStr     = condStat.ifStatuses.filter(s => !isLevelTracker(s)).map(s => `[${statusName(s)}]`).join(', ');
       if (partyClause?.verb === 'Causes') {
         causes.push(partyClause.text);
       } else if (partyClause) {
-        clauses.push(partyClause.text);
+        clause(partyClause.text, firstBandInText(partyClause.text));
       } else if (condStat.hasElse) {
         const tLabel  = targetLabel(condStat.ifTarget) || targetLabel(condStat.elseTarget);
         const elseStr = condStat.elseStatuses.filter(s => !isLevelTracker(s)).map(s => `[${statusName(s)}]`).join(', ');
-        if (elemBuffLabel) {
+        // Only when the branches grant different things: a status in both ("[HP Stock (2000)]",
+        // then also [Quick Cast 1] on every other use) or a branch that only moves a counter
+        // is another pattern.
+        const grantIds = ss => ss.filter(s => !isLevelTracker(s) && !isCounterStep(s)).map(s => s.id);
+        const ifIds = grantIds(condStat.ifStatuses), elseIds = grantIds(condStat.elseStatuses);
+        const alternation = ifIds.length && elseIds.length && !ifIds.some(id => elseIds.includes(id))
+          && targetLabel(condStat.ifTarget) === targetLabel(condStat.elseTarget)
+          && alternationOf(condStat.conditionArg, exec.subActions);
+        if (alternation) {
+          // "grants [A] and [B] to the user on alternating uses, starting with [A]"; on enemies
+          // they're caused, as the sheet's Toxic Break and Roaring Faris rows have them.
+          const [first, second] = alternation.ifFirst ? [ifStr, elseStr] : [elseStr, ifStr];
+          const onEnemies = tLabel.includes('enem');
+          clause(`${onEnemies ? CAUSES : ''}${first} and ${second}${onEnemies ? tLabel.replace(' to ', ' on ') : tLabel} on alternating uses, starting with ${first}`, onEnemies ? 'enemy' : bandOfTargetLabel(tLabel));
+        } else if (elemBuffLabel) {
           // "grants [X] to all allies if 30%+ Lightning Elemental Buff, grants [Y] to all allies if not"
           const parts = [];
           if (ifStr)   parts.push(`${ifStr}${tLabel} if ${elemBuffLabel.label}`);
           if (elseStr) parts.push(`${elseStr}${tLabel} if not`);
-          if (parts.length) clauses.push(parts.join(', grants '));
+          if (parts.length) clause(parts.join(', grants '), bandOfTargetLabel(tLabel));
+        } else if (critLabel) {
+          // Gold first, each branch with its own target: "grants [X] to the user if the user
+          // has 100% critical rate, grants [Y] to all allies if not" (Rikku's Blue goes to all allies).
+          const ifT = targetLabel(condStat.ifTarget) || tLabel, elseT = targetLabel(condStat.elseTarget) || tLabel;
+          const parts = [];
+          if (ifStr)   parts.push(`${ifStr}${ifT} if ${critLabel}`);
+          if (elseStr) parts.push(`${elseStr}${elseT} if not`);
+          if (parts.length) clause(parts.join(', grants '), bandOfTargetLabel(ifStr ? ifT : elseT));
         } else {
           // Two-sided: "grants [Y] or [X] to the user". On a stat comparison the ELSE branch
           // comes first, then "based on ATK or MAG", as for a wrapped ability's
           // (docs/decisions.md "Either/or grants").
           const stat = parseStatComparisonLabel(condStat.conditionArg);
           const ifT = targetLabel(condStat.ifTarget), elseT = targetLabel(condStat.elseTarget);
-          if (stat && ifStr && elseStr && ifT !== elseT) {
+          const synergy = /^\s*actorCondition/.test(condStat.conditionArg ?? '')
+            && (/hasSeriesStatusBonusBuddy\s*:\s*true/.test(condStat.conditionArg) ? 'Realm Synergy'
+              : /hasJobStatusBonusBuddy\s*:\s*true/.test(condStat.conditionArg) ? 'Job Synergy' : null);
+          if (synergy && ifStr && elseStr) {
+            // The user's synergy picks the branch, each with its own target; one on enemies is
+            // caused: "grants [A] to all allies or causes [B] on enemy if the user has/does not
+            // have Job Synergy" (docs/decisions.md "Synergy splits").
+            const side = (str, t, first) => t.includes('enem') ? `${first ? CAUSES : 'causes '}${str}${t.replace(' to ', ' on ')}` : `${str}${t}`;
+            const both = ifT === elseT ? `${ifStr} or ${elseStr}${ifT}` : `${side(ifStr, ifT, true)} or ${side(elseStr, elseT, false)}`;
+            clause(`${both} if the user has/does not have ${synergy}`, ifT.includes('enem') ? 'enemy' : bandOfTargetLabel(ifT));
+          } else if (stat && ifStr && elseStr && ifT !== elseT) {
             // Branches to different targets each keep theirs: "[Y] to all allies or [X] to the user".
-            clauses.push(`${elseStr}${elseT} or ${ifStr}${ifT} based on ${statsInOrder(condStat.conditionArg)}`);
+            clause(`${elseStr}${elseT} or ${ifStr}${ifT} based on ${statsInOrder(condStat.conditionArg)}`, bandOfTargetLabel(elseT));
           } else {
             const parts = (stat ? [elseStr, ifStr] : [ifStr, elseStr]).filter(Boolean);
-            if (parts.length) clauses.push(parts.join(' or ') + tLabel + (stat ? ` based on ${statsInOrder(condStat.conditionArg)}` : statLabel ? ` based on ${statLabel}` : ''));
+            if (parts.length) clause(parts.join(' or ') + tLabel + (stat ? ` based on ${statsInOrder(condStat.conditionArg)}` : statLabel ? ` based on ${statLabel}` : ''), bandOfTargetLabel(tLabel));
           }
         }
       } else {
         // One-sided: "grants [X] to self if condition" or "after N uses" for stateLevel.equal
         const tLabel   = targetLabel(condStat.ifTarget) || targetLabel(condStat.elseTarget);
         const useCount = parseStateLevelEqualCondition(condStat.conditionArg);
-        const when = useCount != null ? ` after ${useCount} uses` : statLabel ? ` if ${statLabel}` : '';
+        const nth = useCount == null && everyNthCastOf(condStat.conditionArg, exec.abilityId ?? parsed.abilityId);
+        const when = useCount != null ? ` after ${useCount} uses` : nth ? ` every ${nth} cast` : statLabel ? ` if ${statLabel}` : '';
         // A status on enemies is caused: "causes [Blind] on enemy".
         // A status on enemies is caused, in its place among the clauses: "causes [Blind] on enemy".
-        if (ifStr && tLabel.includes('enem')) clauses.push(`${CAUSES}${ifStr}${tLabel.replace(' to ', ' on ')}${when}`);
-        else if (ifStr) clauses.push(ifStr + tLabel + when);
+        if (ifStr && tLabel.includes('enem')) clause(`${CAUSES}${ifStr}${tLabel.replace(' to ', ' on ')}${when}`, 'enemy');
+        else if (ifStr) clause(ifStr + tLabel + when, bandOfTargetLabel(tLabel));
         // TACTICAL_AWAKE weapon skill: if the condition is an element infusion check without ELSE,
         // battle.js implies the else branch grants "Attach <elements> <level> with Stacking" to user.
         if (DB.soulStrikeCategories[parsed.soulStrikeCategory] === 'TACTICAL_AWAKE') {
@@ -2218,14 +2886,39 @@ function generateEffectsText(parsed) {
             const level = lvlM ? parseInt(lvlM[1]) : 2;
             const lvlStr = level >= 2 ? ` ${level}` : '';
             const tags = ids.map(id => { const n = DB.elementTypes[Number(id)]; const name = n ? fmtElement(n) : `Element${id}`; return `[Attach ${name}${lvlStr} with Stacking]`; });
-            clauses.push(`${tags.join('/')} to user if not`);
+            clause(`${tags.join('/')} to user if not`, 'self');
           }
         }
       }
     }
     // Clauses marked CAUSES take "causes" instead of "grants".
-    if (clauses.length > 0) segs.push(clauses.map((c, i) => c.startsWith(CAUSES) ? `${i ? 'causes' : 'Causes'} ${c.slice(1)}` : `${i ? 'grants' : 'Grants'} ${c}`).join(', '));
-    for (const c of causes) segs.push(`Causes ${c}`);
+    if (clauses.length > 0) {
+      const worded = clauses.map((c, i) => c.startsWith(CAUSES) ? `${i ? 'causes' : 'Causes'} ${c.slice(1)}` : `${i ? 'grants' : 'Grants'} ${c}`);
+      pushParts(worded.join(', '), worded.map((text, i) => ({ band: clauseBands[i], text })));
+    }
+    for (const c of causes) pushSeg(`Causes ${c}`, 'enemy');
+  }
+
+  // ── 2a. Removed statuses (HEAL_SA) ──
+  // "removes [Dual Awoken Holy Mode I (Cecil (Paladin))]"; an ID that's a STATUS_AILMENTS_BUNDLE
+  // group rather than a status reads as the sheet writes it: ESNA "removes negative effects"
+  // (23 Soul Breaks rows), DISPEL "removes positive effects" (14) (docs/decisions.md "Removed
+  // statuses").
+  {
+    const removed = [], removedBand = new Map();
+    const rowT = targetColumns(parsed).target;
+    for (const sa of new Set([...parsed.subActions, ...(exec !== parsed ? exec.subActions : [])])) {
+      for (const id of sa.removes ?? []) {
+        const text = removedText(id, statusName);
+        if (!removed.includes(text)) removed.push(text);
+        if (!removedBand.has(text)) removedBand.set(text, bandOfTargetLabel(targetLabel(sa.target)) ?? (rowT === 'Self' ? 'self' : /enem/i.test(rowT) ? 'enemy' : 'party'));
+      }
+    }
+    if (removed.length) {
+      const groups = removed.filter(t => !t.startsWith('[')), named = removed.filter(t => t.startsWith('['));
+      if (named.length) pushSeg(`Removes ${joinWithAnd(named)}`, removedBand.get(named[0]));
+      for (const g of groups) pushSeg(`Removes ${g}`, removedBand.get(g));
+    }
   }
 
   // Pre-compute elements handled by section 3b (INFLICT_SA with increaseLv) so sections 3 and 3a
@@ -2256,12 +2949,12 @@ function generateEffectsText(parsed) {
     if (filteredElems.length > 0) {
       const statusTags = filteredElems.map(id => `[${aeStatusName(id)}]`);
       if (filteredElems.length === 1) {
-        segs.push(`Grants ${statusTags[0]}`);
+        pushSeg(`Grants ${statusTags[0]}`, 'self');
       } else {
         const elemLabels = filteredElems
           .map(id => DB.elementTypes[id] ? fmtElement(DB.elementTypes[id]) : `ELEMENT_${id}`)
           .join('/');
-        segs.push(`Grants ${statusTags.join('/')} if entry damage was ${elemLabels}`);
+        pushSeg(`Grants ${statusTags.join('/')} if entry damage was ${elemLabels}`, 'self');
       }
     }
   }
@@ -2273,14 +2966,11 @@ function generateEffectsText(parsed) {
   const attachStrsSeen = new Set();
   for (const sa of [...parsed.subActions, ...(exec !== parsed ? exec.subActions : [])]) {
     if (sa.type === 'ATTACH_ELEMENT_BY_ATTACK_ELEMENT' || sa.type === '18') {
-      // maxLv 5 → Secondary Stacking, 3 → Stacking (docs/decisions.md "increaseLv + maxLv").
-      const stackStr = sa.props.maxLevel === 5 ? ' with Secondary Stacking'
-                     : sa.props.maxLevel === 3 ? ' with Stacking'
-                     : '';
+      const stackStr = attachStacking(sa.props.maxLevel);
       const elemTags = sa.elements.filter(e => e && e !== 'NE' && !ebmAttachElems.has(e)).map(e => `[Attach ${e}${stackStr}]`);
       if (elemTags.length) {
         const key = elemTags.join('/');
-        if (!attachStrsSeen.has(key)) { attachStrsSeen.add(key); segs.push(`Grants ${key}`); }
+        if (!attachStrsSeen.has(key)) { attachStrsSeen.add(key); pushSeg(`Grants ${key}`, 'self'); }
       }
     }
   }
@@ -2303,7 +2993,7 @@ function generateEffectsText(parsed) {
       const condition = personalNames.length > 0
         ? personalNames.join(' or ') + ' is equipped'
         : 'a hero ability is equipped';
-      segs.push(`Immediately casts [${crushName}] if ${condition}`);
+      pushSeg(`Immediately casts [${crushName}] if ${condition}`, 'enemy', { attack: true });
     }
   }
 
@@ -2313,14 +3003,22 @@ function generateEffectsText(parsed) {
   // ── 5. Commands — parsed but not included in SB tab effects ──
   // (Commands belong in their own tab; excluded here intentionally.)
 
-  segs.push(...modeLevelSegs);
+  for (const m of modeLevelSegs) pushSeg(m, 'party');
 
   // One sentence, as in the sheet: "…capped at 19999, grants [X] to the user" — later
   // segments start lower-case when they open with a verb, and there is no final period
   // (docs/decisions.md "Effects punctuation").
   const SEGMENT_VERBS = /^(Activates|Grants|Causes|Removes|Heals|Restores|Damages|Dispels|Cures|Revives|Sets|Inflicts|Deals|Increases|Reduces|Immediately|Chases|Resets|Fills|Recovers|Reveals)\b/;
   const sentence = segs.map((seg, i) => (i > 0 && SEGMENT_VERBS.test(seg) ? seg.charAt(0).toLowerCase() + seg.slice(1) : seg));
-  return segs.length ? collapsePrismatic(sentence.join(', ')) : '(No effects detected)';
+  // A part whose target the text doesn't name lands where the row's target is, marked guessed.
+  const rowTarget = segParts.some(ps => ps.some(pt => pt.band === 'unknown')) ? targetColumns(parsed).target : null;
+  const rowBand = rowTarget === 'Self' ? 'self' : /enem/i.test(rowTarget ?? '') ? 'enemy' : 'party';
+  const parts = segParts.flatMap((ps, i) => ps.map(pt => ({
+    ...pt,
+    ...(pt.band === 'unknown' ? { band: rowBand, guessed: true } : {}),
+    text: collapsePrismatic(pt.text ?? sentence[i]),
+  })));
+  return { text: segs.length ? collapsePrismatic(sentence.join(', ')) : '(No effects detected)', parts };
 }
 
 // The same status for all nine elements is one "Prismatic" status, as the sheet writes it:
@@ -2350,6 +3048,15 @@ function collapsePrismatic(text) {
     }
     return out.length < 2 ? `[${out[0]}]` : `[${out.slice(0, -1).join('], [')}] and [${out[out.length - 1]}]`;
   });
+}
+
+// An attach sub-action's maxLv picks the status, as battle.js's table of built-in attach
+// abilities does (getBuiltinAbilityIdOfInflictAttachElementToExecuter): none →
+// INCREASE_ATTACH_ELEMENT_FIRE_LEVEL_1 [Attach Fire], 2 → …_MAX_LEVEL_2_AND_LEVEL_1
+// [Attach Fire with Stacking], 5 → SET_…_SECONDARY_MAX_… [Attach Fire with Secondary
+// Stacking] (docs/decisions.md "increaseLv + maxLv").
+function attachStacking(maxLevel) {
+  return maxLevel === 5 ? ' with Secondary Stacking' : maxLevel === 2 ? ' with Stacking' : '';
 }
 
 // ─── Soul break lookup ────────────────────────────────────────────────────────
@@ -2501,6 +3208,34 @@ function typeAndFormula(parsed) {
 }
 
 // Who a SUB_ACTION_TARGET_TYPE name (or similar) points at.
+// The sub-actions matching `pick` that run whatever the conditions: those outside any if
+// block (control statement 1 if, 2 else-if, 3 else, 4 end), and one of each that every
+// branch of a top-level block with an else has alike (by `sig`), as in Sazh's Gourmet Treat,
+// which heals in both branches. One in only some branches is left out.
+function unconditional(sas, pick, sig) {
+  const out = [];
+  let depth = 0, branches = null, hasElse = false;
+  for (const sa of sas) {
+    const raw = sa.controlTypeRaw ?? 0;
+    if (raw === 1) {
+      if (depth++ === 0) { branches = [[]]; hasElse = false; }
+    } else if ((raw === 2 || raw === 3) && depth === 1) {
+      branches.push([]);
+      if (raw === 3) hasElse = true;
+    } else if (raw === 4) {
+      if (--depth === 0 && hasElse) {
+        for (const first of branches[0]) {
+          if (branches.every(b => b.some(o => sig(o) === sig(first)))) out.push(first);
+        }
+      }
+    } else if (pick(sa)) {
+      if (depth === 0) out.push(sa);
+      else if (depth === 1) branches.at(-1).push(sa);
+    }
+  }
+  return out;
+}
+
 function targetKind(targetStr) {
   const t       = String(targetStr ?? '').replace(/:.*$/, '').toUpperCase();
   const isEnemy = t.includes('OPPONENT') || t.includes('ENEMY');
@@ -2560,11 +3295,25 @@ function targetColumns(parsed) {
 function multiplierColumn(parsed) {
   const exec = execAbility(parsed);
   const sa   = attackSubActions(parsed)[0];
-  if (!sa) return exec.props.multiplier != null ? exec.props.multiplier.toFixed(2) : '';
+  // An attack in the action's args: damageFactor is per hit (formulaAttack).
+  if (!sa) return exec.props.multiplier != null ? (exec.props.multiplier * (exec.props.hits ?? 1)).toFixed(2) : '';
   // sa.props.multiplier is per hit (factor/100); exec.props.multiplier is the total (damageFactor/100)
   if (sa.props.multiplier != null) return ((sa.props.hits ?? 1) * sa.props.multiplier).toFixed(2);
   if (exec.props.multiplier != null) return exec.props.multiplier.toFixed(2);
   return '';
+}
+
+// An attack an action makes from its own args (damageFactor, barrageNum), shaped like an attack
+// sub-action for fmtAtk: group when it targets every enemy, random when it picks a new target
+// for each hit (isSameTarget 0), ranged when indirect. Null when the action makes no attack.
+function formulaAttack(ab) {
+  if (ab?.props?.multiplier == null || ab.subActions.some(isAttackSubAction)) return null;
+  const group = ab.target?.range === 'ALL' && ab.target?.segment === 'OPPONENT';
+  return {
+    target: group ? 'OPPONENT_ALIVE_ALL' : '',
+    random: !group && !!ab.props.randomTarget,
+    props: { ...ab.props, ranged: ab.props.range === 'INDIRECT' },
+  };
 }
 
 // Every element the attacks hit with, NE included whenever an attack hits for NE
@@ -2916,7 +3665,9 @@ function renderSynchroSheetPreview(parsed, parent, genEffects) {
 }
 
 // ─── Follow-Up Ability: Other tab column preview ─────────────────────────────
-function renderFollowUpSheetPreview(parsed, genEffects, source = '') {
+// family: the element-picked follow-ups this row covers (elementChaseFamily), whose
+// elements it lists.
+function renderFollowUpSheetPreview(parsed, genEffects, source = '', family = null) {
 
   const id = parsed.abilityId;
   const otherRow = lookupOtherAbility(id);
@@ -2930,7 +3681,7 @@ function renderFollowUpSheetPreview(parsed, genEffects, source = '') {
     'Target':      { val: target             },
     'Formula':     { val: formula            },
     'Multiplier':  { val: multiplier         },
-    'Element':     { val: element            },
+    'Element':     { val: family?.element ?? element },
     'Time':        { val: '0.01'             },
     'Effects':     { val: genEffects         },
     'Counter':     { val: counter            },
@@ -3097,7 +3848,34 @@ function renderAbility(parsed, depth, ctx) {
   // Effects comparison block
   const sheetEffects  = sb?.['Effects'] ?? other?.['Effects'] ?? null;
   const sheetElement  = sb?.['Element'] ?? other?.['Element'] ?? null;
-  const genText = generateEffectsText(parsed);
+  const { text: genText, parts: genParts } = generateEffects(parsed);
+  // Card data: every rendered ability's effects in parts, for scripts/batch_parse.mjs --cards.
+  DB.cardEffects.push({
+    abilityId: String(parsed.abilityId),
+    name: sb?.['Name'] ?? other?.['Name'] ?? lookupHeroAbility(parsed.abilityId)?.['Name'] ?? parsed.name,
+    nameJp: parsed.name,   // the game's own name
+    // A hero ability's upgraded form (the game's name ends in 改, as Zenith modes' do): the
+    // Hero Abilities row whose Name (JP) is the rest. Its sheet name isn't derived here.
+    upgradeOf: (() => {
+      const base = /^(.+)改$/.exec(parsed.name ?? '')?.[1];
+      const row = base && Object.values(DB.heroAbilitiesMap).find(r => r['Name (JP)'] === base);
+      return row ? { id: String(row['ID']), name: row['Name'] } : null;
+    })(),
+    sheet: sb ? 'soulBreak' : other ? 'other' : lookupHeroAbility(parsed.abilityId) ? 'heroAbility' : null,
+    // An upgraded ability that takes another's place (a Zenith "+" hero ability): which one.
+    replaces: parsed.replacePersonalAbilityId ? {
+      id: String(parsed.replacePersonalAbilityId),
+      name: (DB.soulBreaksMap[parsed.replacePersonalAbilityId] ?? lookupHeroAbility(parsed.replacePersonalAbilityId))?.['Name'] ?? null,
+    } : null,
+    depth,
+    // Where it sits in its soul break: the sheet row it's listed as ("Weapon Skill", "Dual
+    // Shift", "Crystal Force I"/"II"), and the game's name for the link (_label).
+    slot: relations.secondRowParent[parseInt(parsed.abilityId)]?.suffix
+      ?? (relations.cfParent[parsed.abilityId] ? `Crystal Force ${relations.cfParent[parsed.abilityId].number}` : null),
+    link: parsed._label ?? null,
+    text: genText,
+    parts: genParts,
+  });
   html += `<div class="effects-block">`;
   html += `<div class="effects-gen"><span class="effects-label">Generated:</span>${genText}</div>`;
   if (sheetEffects) {
@@ -3136,7 +3914,19 @@ function renderAbility(parsed, depth, ctx) {
 
   // Other tab column preview — for follow-up (chase) abilities
   if (DB.chaseAbilityIdToKey[parseInt(parsed.abilityId)]) {
-    html += renderFollowUpSheetPreview(parsed, genText);
+    const unrelated = unrelatedFollowUp(parsed.abilityId);
+    const inlinedIn = unrelated ? null : inlinedFollowUp(parsed);
+    const family = unrelated || inlinedIn ? null : elementChaseFamily(parsed.abilityId, ctx);
+    if (unrelated) {
+      html += `<div class="sb-meta">Other tab: no row from this soul break; it's here only because another ability names it, and it's cast by ${unrelated.map(n => `[${escHtml(n)}]`).join(', ')}, which this soul break doesn't grant.</div>`;
+    } else if (inlinedIn) {
+      html += `<div class="sb-meta">Other tab: no row; the Status tab describes it in ${inlinedIn.map(n => `[${escHtml(n)}]`).join(', ')}.</div>`;
+    } else if (family && String(parsed.abilityId) !== family.lead) {
+      const leadRow = lookupOtherAbility(family.lead);
+      html += `<div class="sb-meta">Other tab: one row for all ${family.ids.length} elements, under ${family.lead}${leadRow?.['Name'] ? ` (${escHtml(leadRow['Name'])})` : ''}; this one has no row of its own.</div>`;
+    } else {
+      html += renderFollowUpSheetPreview(parsed, family ? family.effects : genText, '', family);
+    }
   }
 
   // Other tab column preview — for TAM tpMaxAbilityId / weaponSkillAbilityId
@@ -3194,6 +3984,40 @@ function renderAbility(parsed, depth, ctx) {
 // need their parent soul break's character, realm or name. recordRelations()
 // collects these while the actor's abilities are processed (soul_strikes come
 // before abilities, so parents are seen first); renderAbility() reads them.
+// What a paste's abilities refer to. relatedOnly: abilities that nothing refers to except an
+// action-226 ability's arg1, which battle.js never reads. Usually that's the soul break's own
+// follow-up (Kain's ASB → 轟撃・カイン雷, cast by the Accel Mode the ASB grants), but not always:
+// Gau's ASB (20850024) names Garland's Dual Awoken chase Dカオスシフト (31544429) there.
+// numbers: every number in each ability's JSON (its args and sub-actions), by ability ID.
+function pasteReferences(abilities) {
+  const refs = new Set(), related = new Set(), numbers = new Map();
+  for (const a of abilities) {
+    const own = new Set();
+    for (const [k, v] of Object.entries(a.options ?? {})) {
+      if (!/^arg\d+$/.test(k) || !v || v === '0') continue;
+      own.add(String(v));
+      if (String(a.action_id) === '226' && k === 'arg1') related.add(String(v)); else refs.add(String(v));
+    }
+    for (const sa of a.sub_actions ?? []) for (const m of String(sa.arg ?? '').matchAll(/\d+/g)) { own.add(m[0]); refs.add(m[0]); }
+    if (a.options?.status_ailments_id && a.options.status_ailments_id !== '0') own.add(String(a.options.status_ailments_id));
+    numbers.set(String(a.ability_id), own);
+  }
+  return { relatedOnly: new Set([...related].filter(id => !refs.has(id))), numbers };
+}
+
+// A follow-up that's in the paste only because an action-226 arg1 names it, and that no status in
+// the paste casts: the statuses that cast it (Status-tab names), or null when it belongs here or
+// the game data hasn't loaded. Such a follow-up gets no Other row from this paste
+// (docs/decisions.md "Follow-ups another soul break's ability names").
+function unrelatedFollowUp(abilityId) {
+  const id = String(abilityId);
+  if (!DB.pasteRefs?.relatedOnly.has(id)) return null;
+  const casters = (statusCasters()[parseInt(id)] ?? []).map(String);
+  if (!casters.length) return null;
+  const inPaste = [...DB.pasteRefs.numbers].some(([owner, nums]) => owner !== id && casters.some(c => nums.has(c)));
+  return inPaste ? null : casters.map(c => DB.statusMap[c]?.commonName ?? DB.statusAilments[c] ?? c);
+}
+
 function newRelations() {
   return {
     cfParent:          {}, // CF ability ID → { character, sbName }
@@ -3458,6 +4282,9 @@ function renderParseWarnings() {
   for (const id of DB.unknownActions) {
     warnings.push(`Action ${esc(id)} isn't in the Action Args sheet, so its arguments weren't read and these rows may be missing effects. Add it to the sheet, then Refresh data.`);
   }
+  for (const [id, why] of DB.unreadContinuations) {
+    warnings.push(`Ability ${esc(id)} runs after another one (action 245) and ${why}, but the parser doesn't describe what it does, so these rows may be missing its effects.`);
+  }
   if (DB.decoderError) {
     warnings.push(`The Status Decoder couldn't start (${esc(DB.decoderError)}), so statuses missing from the Status tab show their coded names.`);
   }
@@ -3542,6 +4369,8 @@ function processBattleJson(jsonText) {
   DB.missingStatuses = new Map();
   DB.soulDriveFollowUps = {};
   DB.unknownActions = new Set();
+  DB.unreadContinuations = new Map();
+  DB.cardEffects = [];
   let json;
   try {
     json = JSON.parse(jsonText);
@@ -3566,6 +4395,22 @@ function processBattleJson(jsonText) {
 
   const actors = [...(json.battle.supporter ?? []), ...(json.battle.buddy ?? [])];
   const allAbilities = actors.flatMap(a => [...(a.soul_strikes ?? []), ...(a.abilities ?? [])]);
+  // Where each use counter starts: `option: { key: soulProminenceKai, stateLevel: 1, … }` in a
+  // soul break or mode (Rain's starts at 1). A follow-up that sets its own counter back to 0
+  // isn't a start. Read by the "after 1/2/3+ uses" labels.
+  DB.counterStarts = new Map();
+  for (const ability of allAbilities) {
+    for (const sa of ability.sub_actions ?? []) {
+      const m = /\bkey\s*:\s*(\w+)[^}]*?\bstateLevel\s*:\s*(\d+)/.exec(sa.arg ?? '');
+      const resets = (ability.sub_actions ?? []).some(c => new RegExp(`\\b${m?.[1]}\\b`).test(c.condition_arg ?? ''));
+      if (!m || /increaseLevel/.test(sa.arg) || resets) continue;
+      if (!DB.counterStarts.has(m[1])) DB.counterStarts.set(m[1], Number(m[2]));
+    }
+  }
+
+  // Abilities that only an action-226 ability's arg1 points at (ACTION_ARG_SUPPLEMENTS 226), and
+  // the numbers each ability's JSON holds, for unrelatedFollowUp.
+  DB.pasteRefs = pasteReferences(allAbilities);
 
   const resultsEl = document.getElementById('results');
   resultsEl.innerHTML = '';
@@ -3588,7 +4433,7 @@ function processBattleJson(jsonText) {
       ...(actor.abilities    ?? []),
     ];
     const renderedIds = new Set();
-    const ctx = { actorName, actorRealm, relations: newRelations() };
+    const ctx = { actorName, actorRealm, relations: newRelations(), allAbilities };
     if (allActorAbilities.length > 0) {
       html += `<h3>Abilities (${allActorAbilities.length})</h3>`;
       for (const ability of allActorAbilities) {
@@ -3611,6 +4456,14 @@ function processBattleJson(jsonText) {
     // A Soul Drive Mode's Effects take what it casts, from its soul drive in this paste.
     for (const m of DB.missingStatuses.values()) {
       if (m.described?.name in DB.soulDriveFollowUps) m.described = describeFromGameData(m.id, { [m.described.name]: [DB.soulDriveFollowUps[m.described.name]] }) ?? m.described;
+    }
+    // One that casts an ability the Other tab doesn't have, but this paste does: described again
+    // with that ability's Effects from its card, as a Tactical ATB chase's grants are written out
+    // in its Status row and the ability gets no Other row (docs/decisions.md "Tactical ATB statuses").
+    const pasteEffects = Object.fromEntries(DB.cardEffects.filter(c => !c.sheet && c.text).map(c => [c.abilityId, c.text]));
+    for (const m of DB.missingStatuses.values()) {
+      if (!m.described?.missingAbilities?.some(id => String(id) in pasteEffects)) continue;
+      m.described = describeFromGameData(m.id, null, pasteEffects) ?? m.described;
     }
     const missing = [...DB.missingStatuses.values()];
     resultsEl.innerHTML = markMissingStatuses(resultsEl.innerHTML, missing) + renderMissingStatuses(missing);

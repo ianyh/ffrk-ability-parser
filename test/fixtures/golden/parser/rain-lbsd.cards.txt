@@ -1,0 +1,3 @@
+23490024	self		Grants [Soul Drive Mode], [Soul Drive Mode: Rain] and [Instant ATB 1] to the user
+30151001	enemy	attack	One single attack (1.00)
+31545410	self		Grants [Instant ATB 1] to the user

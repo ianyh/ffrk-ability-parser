@@ -1,0 +1,8 @@
+23120017	enemy	attack	Seven single ranged jump attacks (0.90 each) capped at 19999
+23120017	self		grants [Crystal Force Mode], [Damage Cap +10000] and [Crystal Force Mode: Estinien] to the user
+23120017	self		grants [Attach Wind with Stacking]/[Attach Dark with Stacking] if entry damage was Wind/Dark
+30151001	enemy	attack	One single attack (1.00)
+31545199	enemy	attack	Four single ranged jump attacks (2.00 each) capped at 19999
+31545199	self		grants [Damage Cap +20000 1], [Dragoon +50% Boost 1], [DEF and RES 50% Piercing 1] and [200% ATB 1] to the user
+31545200	enemy	attack	Two single ranged jump attacks (0.90 each) capped at 99999
+31545200	self		Grants [Dragoon Quick Cast 1], [Triplecast Dragoon 1]/[Dragoon Instant Cast 1], [Quadracast Dragoon 1] to the user if there are 0-2/3+ Dragoon/XIV allies in the party
