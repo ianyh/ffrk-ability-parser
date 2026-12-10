@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadPage, snapshot, FIXTURES } from './harness.mjs';
+import { loadPage, snapshot, sheetPreviews, FIXTURES } from './harness.mjs';
 
 // Preview id prefix → sheet tab it previews.
 const TABS = { sbp: 'soul_breaks', ekp: 'extra', fup: 'other' };
@@ -18,21 +18,7 @@ const TABS = { sbp: 'soul_breaks', ekp: 'extra', fup: 'other' };
 // Matching generated cells, as of the last improvement.
 const FLOOR_TOTAL = 724;
 
-const decode = s => s.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-  .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
 const norm = v => String(v ?? '').replace(/\s+/g, ' ').trim();
-
-// Each preview: its id, the TSV fields, and the column names with a flag for sheet-sourced cells.
-export function previews(html) {
-  const out = [];
-  const re = /<textarea class="sbp-tsv-area" id="([a-z]+)-tsv-(\d+(?:-ws|-ds)?)"[^>]*>([\s\S]*?)<\/textarea>[\s\S]*?<table class="sb-preview-table">([\s\S]*?)<\/table>/g;
-  for (const [, prefix, id, tsv, table] of html.matchAll(re)) {
-    const cols = [...table.matchAll(/<td class="sbp-col">([\s\S]*?)<\/td>\s*<td([^>]*)>/g)]
-      .map(m => ({ name: decode(m[1]).trim(), fromSheet: /sbp-sheet/.test(m[2]), formula: /sbp-formula/.test(m[2]) }));
-    out.push({ prefix, id, fields: decode(tsv).split('\t'), cols });
-  }
-  return out;
-}
 
 test('generated sheet-preview cells match the sheet at least as often as before', async t => {
   const sheets = snapshot().sheets;
@@ -49,7 +35,7 @@ test('generated sheet-preview cells match the sheet at least as often as before'
   for (const file of files) {
     const page = await loadPage('ability_parser');
     page.eval(`processBattleJson(${JSON.stringify(fs.readFileSync(path.join(FIXTURES, 'battles', file), 'utf8'))})`);
-    for (const p of previews(page.document.getElementById('results').innerHTML)) {
+    for (const p of sheetPreviews(page.document.getElementById('results').innerHTML)) {
       const row = byId[p.prefix]?.get(p.id);
       if (!row) continue;
       assert.equal(p.fields.length, p.cols.length, `${file} ${p.prefix}-${p.id}: TSV has ${p.fields.length} fields, table ${p.cols.length} columns`);
