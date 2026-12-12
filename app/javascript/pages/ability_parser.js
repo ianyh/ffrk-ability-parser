@@ -755,9 +755,34 @@ function chainClause(chain) {
 // each)", not "(0.90 or 0.90 each)") and the block is worded like any status block. A
 // "whoever sub-action N hit" target that named a removed copy names the kept one.
 //
-// Only for blocks whose wording says what decides them (HOISTED_CONDITIONS), or with nothing
-// else left: for other conditions the status wording would list the grants with no
-// condition, which reads as if every use gave them all.
+// Only for blocks whose wording says what decides them (HOISTED_CONDITIONS, or the user's
+// Heavy Charge), or with nothing else left: for other conditions the status wording would
+// list the grants with no condition, which reads as if every use gave them all.
+
+// The user's Heavy Charge level (sub-action condition type 4001, EXECUTER_HEAVY_CHARGE_LEVEL:
+// battle.js compares getHeavyChargeLevel() with the condition, `greaterEqual: 2`). The level
+// runs 0 to 2 (battle.js's HEAVY_CHARGE MAX_LEVEL). heads: the IF and ELSE IF sub-actions, in
+// order; returns each branch's [lowest, highest] level, the ELSE's last, or null when a head
+// tests something else. An ELSE runs whenever no branch before it did: battle.js doesn't check
+// a condition on an ELSE, so Cloud's Spirit Attack (31543196), whose ELSE carries
+// `greaterEqual: 1`, still gives its ELSE grant at Heavy Charge 0.
+const HEAVY_CHARGE_MAX = 2;
+function heavyChargeRanges(heads, hasElse) {
+  if (!heads.length) return null;
+  let top = HEAVY_CHARGE_MAX;
+  const ranges = [];
+  for (const h of heads) {
+    const m = h?.conditionType === 'EXECUTER_HEAVY_CHARGE_LEVEL' && /^\s*greaterEqual\s*:\s*(\d+)\s*$/.exec(h.conditionArg ?? '');
+    if (!m || Number(m[1]) > top) return null;
+    ranges.push([Number(m[1]), top]);
+    top = Number(m[1]) - 1;
+  }
+  if (hasElse) { if (top < 0) return null; ranges.push([0, top]); }
+  return ranges;
+}
+// "0-1", "2": how the sheet writes a range of levels ("at Heavy Charge 0-1/2").
+const heavyChargeLevels = ([lo, hi]) => (lo === hi ? `${lo}` : `${lo}-${hi}`);
+
 const HOISTED_CONDITIONS = [
   // A count of allies of a job or series, or with an Infusion (not both, which the party
   // wording doesn't read), IF / ELSE: "if there are 0-2/3+ Dragoon/XIV allies in the party".
@@ -805,8 +830,12 @@ function hoistSharedAttacks(sas) {
     const nothingElse = bodies.every(body => body.every(sa => atks.includes(sa)));
     const conds = heads.slice(0, -1).map(h => sas[h].conditionArg ?? '');
     // A branch left with nothing (a grant on every second use only) has no wording yet.
-    const everyBranch = bodies.every(body => body.some(sa => !atks.includes(sa) && (sa.controlTypeRaw ?? 0) === 0 && sa.statuses.length && !sa.levelIncrease && !sa.levelSet));
-    if (!shared || !(nothingElse || (everyBranch && HOISTED_CONDITIONS.some(worded => worded(conds, sas))))) { out.push(...block); i = end; continue; }
+    const grantsIn = body => body.some(sa => !atks.includes(sa) && (sa.controlTypeRaw ?? 0) === 0 && sa.statuses.length && !sa.levelIncrease && !sa.levelSet);
+    const everyBranch = bodies.every(grantsIn);
+    // A Heavy Charge condition says which levels each grant is for, so a branch may be left
+    // with nothing: Earth Destroyer causes its debuff at Heavy Charge 2 only.
+    const heavy = heavyChargeRanges(heads.slice(0, -1).map(h => sas[h]), true) && bodies.some(grantsIn);
+    if (!shared || !(nothingElse || heavy || (everyBranch && HOISTED_CONDITIONS.some(worded => worded(conds, sas))))) { out.push(...block); i = end; continue; }
     const kept = atks[0];
     if (nothingElse) { out.push(kept); i = end; continue; }
     const dropped = new Set(atks.slice(1).map(a => a.processOrder));
@@ -1369,15 +1398,19 @@ function firstBandInText(text) {
   return /^(the user|user|self)$/.test(m[1]) ? 'self' : /^enem/.test(m[1]) ? 'enemy' : 'party';
 }
 
-function generateEffectsText(parsed) {
-  return generateEffects(parsed).text;
+function generateEffectsText(parsed, options) {
+  return generateEffects(parsed, options).text;
 }
 
 // The Effects text, and the same text in parts for the card data: one part per segment
 // (per clause where one segment joins several), each with the band it lands on ("enemy",
 // "party", "self", or "unknown") and attack: true on attacks. The text is unchanged by
 // the parts: they're recorded beside it.
-function generateEffects(parsed) {
+// heavyChargeAt: the row goes on a tab that writes a Heavy Charge condition "at Heavy Charge
+// 0-1/2" (Soul Breaks, Hero Abilities, Synchro); Other-tab rows say "if the user has Heavy
+// Charge 0-1/2" (docs/decisions.md "Heavy Charge").
+function generateEffects(parsed, { heavyChargeAt = false } = {}) {
+  const heavyChargeWhen = levels => (heavyChargeAt ? `at Heavy Charge ${levels}` : `if the user has Heavy Charge ${levels}`);
 
   // ── Shared utilities ──
 
@@ -1803,9 +1836,13 @@ function generateEffects(parsed) {
     if (!elseAtk || atks.some(a => !a)) return null;
     const perHit = atks.map(a => resolvePerHit(a, exec));
     const hitsOf = a => a.props.hits ?? 1;
-    if (perHit.some(f => f == null || Math.abs(f - perHit[0]) > 0.001)) return null;
+    // On the user's Heavy Charge the multiplier may change too: "Six single attacks (0.85/0.95
+    // each) at Heavy Charge 0-1/2" (Chaotic Shock), as the sheet writes them.
+    const heavy = heavyChargeRanges([{ conditionType: condAtk.conditionType, conditionArg }, ...elseIfAtks], true);
+    const samePerHit = perHit.every(f => f != null && Math.abs(f - perHit[0]) <= 0.001);
+    if (perHit.some(f => f == null) || (!samePerHit && !heavy)) return null;
     if (new Set(atks.map(a => JSON.stringify([...a.elements].sort()))).size > 1 || new Set(atks.map(a => attackNoun(a, 2))).size > 1) return null;
-    if (new Set(atks.map(hitsOf)).size === 1 && new Set(atks.map(atkCap)).size === 1) return null;
+    if (new Set(atks.map(hitsOf)).size === 1 && new Set(atks.map(atkCap)).size === 1 && samePerHit) return null;
     const start = sas.findIndex(sa => (sa.controlTypeRaw ?? 0) === 1 && sa.conditionArg === conditionArg);
     const block = start < 0 ? null : tierChains(sas.slice(start), () => 0, -1)[0];
     if (!block) return null;
@@ -1835,7 +1872,7 @@ function generateEffects(parsed) {
     // enemy if the target's Lightning weakness level is 0-4"). Labels without pieces (use
     // chains) only take branches that grant the same.
     const result = (ordered, label, parts) => {
-      const base = { hits: ordered.map(hitsOf), caps: ordered.map(atkCap), atk: elseAtk, perHit: perHit[0], label: parts ? `${label[0]}${parts.join('/')}${label[1]}` : label, grants: [], grantBands: [] };
+      const base = { hits: ordered.map(hitsOf), caps: ordered.map(atkCap), atk: elseAtk, perHit: perHit[0], perHits: ordered.map(a => resolvePerHit(a, exec)), label: parts ? `${label[0]}${parts.join('/')}${label[1]}` : label, grants: [], grantBands: [] };
       if (sameGrants) return base;
       const all = ordered.map(grantsOf);
       const shared = all.some(byT => [...byT].some(([t, sts]) => sts.some(st => all.every(o => (o.get(t) ?? []).some(x => (x.id ?? x) === (st.id ?? st))))));
@@ -1850,6 +1887,9 @@ function generateEffects(parsed) {
       });
       return base;
     };
+    // The user's Heavy Charge, lowest level first: "4/5/6 single attacks (1.00 each) at Heavy
+    // Charge 0/1/2" (docs/decisions.md "Heavy Charge").
+    if (heavy) return result([...atks].reverse(), [heavyChargeWhen(''), ''], heavy.map(heavyChargeLevels).reverse());
     const two = !elseIfAtks.length;
     // Alternating uses: the counter rises after the check.
     const alt = two ? alternationOf(conditionArg, sas) : null;
@@ -1905,12 +1945,12 @@ function generateEffects(parsed) {
           const elseIfAtks = elseIfStarts.map((start, idx) => {
             const end = idx + 1 < elseIfStarts.length ? elseIfStarts[idx + 1] : (blockElse >= 0 ? blockElse : blockEnd);
             return { atk: sas.slice(start + 1, end).find(isAtk) ?? null,
-                     conditionArg: sas[start].conditionArg ?? '' };
+                     conditionArg: sas[start].conditionArg ?? '', conditionType: sas[start].conditionType };
           });
           const elseAtk    = blockElse >= 0 ? sas.slice(blockElse + 1, blockEnd).find(isAtk) : null;
           if (ifAtk || elseAtk || elseIfAtks.some(e => e.atk)) {
             return { ifAtk: ifAtk ?? null, elseIfAtks, elseAtk: elseAtk ?? null,
-                     conditionArg: sas[blockStart].conditionArg ?? '' };
+                     conditionArg: sas[blockStart].conditionArg ?? '', conditionType: sas[blockStart].conditionType };
           }
           blockStart = -1; blockElse = -1; elseIfStarts = [];
         }
@@ -2149,7 +2189,8 @@ function generateEffects(parsed) {
             if (ifSA || elseSA) {
               const elifs = elifBranches.map((branch, k) => ({
                 statuses: statusSA(branch)?.statuses ?? [], target: resolvedTarget(statusSA(branch), all),
-                conditionArg: sas[blockElifs[k]].conditionArg ?? '',
+                conditionArg: sas[blockElifs[k]].conditionArg ?? '', conditionType: sas[blockElifs[k]].conditionType,
+                all: branchGrants(branch, all),
               }));
               return { ifStatuses: ifSA?.statuses ?? [], elseStatuses: elseSA?.statuses ?? [],
                        ifTarget: resolvedTarget(ifSA, all), elseTarget: resolvedTarget(elseSA, all),
@@ -2158,8 +2199,9 @@ function generateEffects(parsed) {
                        // Every grant in each branch, when a branch has several (Eiko's AASB:
                        // one to all allies and one to the user in each).
                        ifAll: branchGrants(ifBranch, all), elseAll: branchGrants(elseBranch, all),
-                       conditionArg: sas[blockStart].conditionArg ?? '',
-                       hasElse: !!elseSA, elifs };
+                       conditionArg: sas[blockStart].conditionArg ?? '', conditionType: sas[blockStart].conditionType,
+                       // hasElse: the ELSE grants something; elseBranch: there is an ELSE.
+                       hasElse: !!elseSA, elseBranch: blockElse >= 0, elifs };
             }
           } else if (blockElse >= 0 && !blockElifs.length && parseStatComparisonLabel(sas[blockStart].conditionArg)) {
             // A hybrid attack whose physical and magic branches each hold the same status
@@ -2173,6 +2215,44 @@ function generateEffects(parsed) {
       }
     }
     return null;
+  }
+
+  // A status block on the user's Heavy Charge, as clauses ({ text, band }, text marked CAUSES
+  // for enemies), lowest level first, or null. One status per level, every level covered and
+  // one target: "[Dark Ability +30% Boost 3]/[Dark +50% Boost 3] to the user if the user has
+  // Heavy Charge 0-1/2"; otherwise a clause per branch, as the sheet's Dual Moment of
+  // Reckoning row has it: "grants [Dark Ability Quick Cast 2] to the user if the user has
+  // Heavy Charge 2, causes [Imperil Dark 10% (15s)] on enemy if the user has Heavy Charge
+  // 0-1". A level with no grant is left out (Earth Destroyer: "at Heavy Charge 2").
+  function heavyChargeClauses(condStat) {
+    const ranges = heavyChargeRanges([condStat, ...condStat.elifs], condStat.elseBranch);
+    if (!ranges) return null;
+    const lists = [condStat.ifAll, ...condStat.elifs.map(e => e.all), ...(condStat.elseBranch ? [condStat.elseAll] : [])];
+    if (lists.some(gs => gs == null)) return null;
+    const byT = gs => {
+      const m = new Map();
+      for (const { s, target } of gs) {
+        const t = targetLabel(target);
+        if (!m.has(t)) m.set(t, []);
+        if (!m.get(t).some(x => x.id === s.id)) m.get(t).push(s);
+      }
+      return m;
+    };
+    const branches = lists.map((gs, k) => ({ byT: byT(gs), range: ranges[k] }))
+      .filter(b => b.byT.size).sort((a, b) => a.range[0] - b.range[0]);
+    if (!branches.length) return null;
+    const targets = new Set(branches.flatMap(b => [...b.byT.keys()]));
+    const t = [...targets][0];
+    if (branches.length === ranges.length && targets.size === 1 && !t.includes('enem') && branches.every(b => b.byT.get(t).length === 1)) {
+      const names = branches.map(b => `[${statusName(b.byT.get(t)[0])}]`).join('/');
+      return [{ text: `${names}${t} ${heavyChargeWhen(branches.map(b => heavyChargeLevels(b.range)).join('/'))}`, band: bandOfTargetLabel(t) }];
+    }
+    return branches.flatMap(b => [...b.byT].map(([tl, sts]) => {
+      const names = joinWithAnd(sts.map(s => `[${statusName(s)}]`));
+      const when = ` ${heavyChargeWhen(heavyChargeLevels(b.range))}`;
+      return tl.includes('enem') ? { text: `${CAUSES}${names}${tl.replace(' to ', ' on ')}${when}`, band: 'enemy' }
+        : { text: `${names}${tl}${when}`, band: bandOfTargetLabel(tl) };
+    }));
   }
 
   // A status block on a party condition, or null: "[X] to the user/[X] to all allies if
@@ -2502,7 +2582,9 @@ function generateEffects(parsed) {
       const most = Math.max(...hitTiers.hits);
       const sameHits = new Set(hitTiers.hits).size === 1;
       const caps = new Set(hitTiers.caps).size > 1 ? ` capped at ${hitTiers.caps.join('/')}` : hitTiers.caps[0] !== 9999 ? ` capped at ${hitTiers.caps[0]}` : '';
-      pushSeg(`${sameHits ? hitsWord(most) : hitTiers.hits.join('/')} ${attackNoun(hitTiers.atk, most)}${perHitText(most, hitTiers.perHit.toFixed(2))}${caps} ${hitTiers.label}${hpStr}`, 'enemy', { attack: true });
+      const factors = hitTiers.perHits.map(f => f.toFixed(2));
+      const perHit = new Set(factors).size > 1 ? factors.join('/') : factors[0];
+      pushSeg(`${sameHits ? hitsWord(most) : hitTiers.hits.join('/')} ${attackNoun(hitTiers.atk, most)}${perHitText(most, perHit)}${caps} ${hitTiers.label}${hpStr}`, 'enemy', { attack: true });
       hitTiers.grants.forEach((g, k) => pushSeg(g, hitTiers.grantBands[k]));
     } else if (rankPerHit?.every(f => f != null)) {
       const caps = rankAtks.map(atkCap);
@@ -2763,6 +2845,23 @@ function generateEffects(parsed) {
     }
     // Conditional status block: IF(/ELSE) where branches have status sub-actions.
     let condStat = findConditionalStatus(exec.subActions);
+    // Branches that each grant the same, ELSE included, grant it whatever the condition says:
+    // "grants [Heavy Charge +1] to the user", not "[Heavy Charge +1] or [Heavy Charge +1]"
+    // (Tempest Charge, 31540196).
+    if (condStat?.elseBranch) {
+      const lists = [condStat.ifAll, ...condStat.elifs.map(e => e.all), condStat.elseAll];
+      const key = gs => gs.map(g => `${g.s.id}|${targetLabel(g.target)}`).sort().join(',');
+      if (lists.every(gs => gs?.length) && lists.every(gs => key(gs) === key(lists[0]))) {
+        for (const { s, target } of lists[0]) {
+          const tLabel = targetLabel(target);
+          if (!byTarget.has(tLabel)) byTarget.set(tLabel, []);
+          if (!byTarget.get(tLabel).some(x => x.id === s.id)) byTarget.get(tLabel).push(s);
+        }
+        condStat = null;
+      }
+    }
+    const heavyClauses = condStat ? heavyChargeClauses(condStat) : null;
+    if (heavyClauses) condStat = null;
     // Grants that scale with the triggering ability's rank: "Grants [HP Stock
     // (500/1000/1500/2000/3000)] at rank 1/2/3/4/5 of the triggering ability". What every
     // rank grants is listed as usual. The sheet leaves out "to all allies" on these (5 rows
@@ -2825,6 +2924,7 @@ function generateEffects(parsed) {
       if (byUses) clause(rankClause, rankBand);
       else { clauses.unshift(rankClause); clauseBands.unshift(rankBand); }
     }
+    for (const c of heavyClauses ?? []) clause(c.text, c.band);
     if (condStat) {
       const statLabel      = parseStatComparisonLabel(condStat.conditionArg)
                              ?? parseEnElementLabel(condStat.conditionArg)?.label;
@@ -3874,7 +3974,10 @@ function renderAbility(parsed, depth, ctx) {
   // Effects comparison block
   const sheetEffects  = sb?.['Effects'] ?? other?.['Effects'] ?? null;
   const sheetElement  = sb?.['Element'] ?? other?.['Element'] ?? null;
-  const { text: genText, parts: genParts } = generateEffects(parsed);
+  // Only an Other-tab row says "if the user has Heavy Charge"; the soul break's own rows,
+  // a Synchro command's and a hero ability's say "at Heavy Charge".
+  const heavyChargeAt = !!(sb || relations.synchroParent[parseInt(parsed.abilityId)] || lookupHeroAbility(parsed.abilityId));
+  const { text: genText, parts: genParts } = generateEffects(parsed, { heavyChargeAt });
   // Card data: every rendered ability's effects in parts, for scripts/batch_parse.mjs --cards.
   DB.cardEffects.push({
     abilityId: String(parsed.abilityId),
